@@ -89,6 +89,33 @@ TEST_CASE("A new note at a seek starts a fresh roll", "[performance]") {
     REQUIRE(engine.triggerSerial() == 2);
 }
 
+TEST_CASE("A clap roll after an off-grid MIDI note repeats on the host grid", "[performance]") {
+    ClapEngine engine;
+    engine.prepare(48000.0);
+    EngineSettings settings;
+    settings.rollDivision = 2;
+    settings.rollHits = 2;
+    Transport transport;
+    transport.bpm = 120.0;
+    transport.ppqPosition = 348.125;
+    std::vector<float> left(3000), right(3000);
+    float* channels[]{left.data(), right.data()};
+
+    SECTION("buffered MIDI") {
+        const std::array<MidiTrigger, 1> triggers{{{0, 60, 1.0f}}};
+        engine.process(settings, transport, triggers, channels, 2, 3000);
+    }
+    SECTION("streamed MIDI") {
+        engine.handleMidi(settings, transport, {0, 60, 1.0f});
+        engine.process(settings, transport, {}, channels, 2, 3000);
+    }
+    REQUIRE(engine.triggerSerial() == 1);
+
+    transport.ppqPosition = 348.25;
+    engine.process(settings, transport, {}, channels, 2, 1);
+    REQUIRE(engine.triggerSerial() == 2);
+}
+
 TEST_CASE("Independent notes retain simultaneous rolls inside one MIDI block", "[performance]") {
     ClapEngine engine;
     engine.prepare(48000);

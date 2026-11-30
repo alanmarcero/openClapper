@@ -43,7 +43,7 @@ Open **MIDI** and select **Hold notes**. The body and noise sustain while the ke
 
 Set the inclusive MIDI key and velocity ranges. Choke group 0 allows overlaps. Groups 1–16 stop older voices in the same group. Audition bypasses the key and velocity ranges. Solo or mute each layer independently. Body, noise, and transient have adjustable velocity response from 0% (constant) through 100% (linear) to 200% (squared). Pre-claps follow velocity.
 
-**Roll & fill** repeats a held note at 1/8, 1/16, 1/32, or 1/16 triplet spacing. Set 1–32 hits. Rolls stop at note-off, transport stop, or seek.
+**Roll & fill** repeats a held note at 1/8, 1/16, 1/32, or 1/16 triplet spacing. The first hit plays on the MIDI note and repeats align to the DAW grid. Set 1–32 hits. Rolls stop at note-off, transport stop, or seek.
 
 ![MIDI and envelope page with Hold notes selected, an editable ADSR, trigger zones, roll controls and layer mute, solo and velocity settings](assets/openClapper-performance.png)
 

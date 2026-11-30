@@ -182,7 +182,12 @@ void ClapEngine::handleMidi(const EngineSettings& settings, const Transport& tra
     for (auto& roll : rolls_)
         if (roll.remaining == 0) { slot = &roll; break; }
     const double division = kRollDivisionBeats[static_cast<size_t>(std::clamp(settings.rollDivision, 1, 4))];
-    *slot = {trigger, ppq + division, division, std::clamp(settings.rollHits, 1, 32) - 1, settings.chokeGroup};
+    double nextPpq = ppq + division;
+    if (transport.ppqPosition) {
+        const double halfSamplePpq = bpm / (120.0 * sampleRate_);
+        nextPpq = (std::floor((ppq + halfSamplePpq) / division) + 1.0) * division;
+    }
+    *slot = {trigger, nextPpq, division, std::clamp(settings.rollHits, 1, 32) - 1, settings.chokeGroup};
 }
 
 void ClapEngine::process(
@@ -254,7 +259,7 @@ void ClapEngine::process(
         while (triggerIdx < static_cast<int>(midiTriggers.size()) && midiTriggers[triggerIdx].sampleOffset <= sample) {
             const auto& trig = midiTriggers[triggerIdx++];
             auto eventTransport = transport;
-            eventTransport.ppqPosition = ppq;
+            if (eventTransport.ppqPosition) *eventTransport.ppqPosition = ppq;
             fallbackPpq_ = ppq;
             handleMidi(settings, eventTransport, trig);
         }
