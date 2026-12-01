@@ -47,7 +47,7 @@ private:
 
     PresetStepButton previous_{ "Previous", 1.0f }, next_{ "Next", -1.0f };
     juce::TextButton audition_{ "Audition A4" };
-    juce::TextButton lock_{ "Lock in" };
+    MidiCcPopupGuard<juce::TextButton> lock_{ "Lock in" };
     openclapper::ui::LockBadge lockBadge_{ processor_.parameters, openclapper::params::kLockIn, "Lock in" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lockAttachment_;
     suite::SuiteBar suite_;
@@ -60,6 +60,7 @@ private:
     std::unique_ptr<juce::Drawable> hand_;
     juce::TooltipWindow tooltips_{this, 500};
     int page_ = 0;
+    MidiCcControlBindings midiCc_{processor_.parameters, processor_.midiCc};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(OpenClapperEditor)
 };

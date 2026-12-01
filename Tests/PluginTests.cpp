@@ -1468,3 +1468,99 @@ TEST_CASE("EQ bands snap to chromatic notes across two octaves", "[plugin][eq][n
     CHECK(suite::eq::midiFromNoteItem(8, 1, params::kEqLowMinMidi, params::kEqLowMaxMidi) == 28);
     CHECK_FALSE(suite::eq::midiFromNoteItem(0, 1, params::kEqLowMinMidi, params::kEqLowMaxMidi).has_value());
 }
+
+TEST_CASE("OpenClapper restores and renders MIDI CC output gain at the event sample", "[plugin][midi-cc]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenClapperProcessor reference, mapped;
+    constexpr int blockSize = 4096;
+    constexpr int offset = 512;
+    for (auto* processor : { &reference, &mapped }) {
+        processor->setRateAndBufferSizeDetails(48000.0, blockSize);
+        processor->prepareToPlay(48000.0, blockSize);
+    }
+
+    juce::MemoryBlock state;
+    reference.getStateInformation(state);
+    const auto legacyState = state;
+    auto xml = juce::AudioProcessor::getXmlFromBinary(state.getData(), static_cast<int>(state.getSize()));
+    REQUIRE(xml != nullptr);
+    auto* mappings = xml->createNewChildElement("MidiCcMappings");
+    auto* binding = mappings->createNewChildElement("Mapping");
+    binding->setAttribute("id", "output_gain");
+    binding->setAttribute("cc", 0);
+    juce::AudioProcessor::copyXmlToBinary(*xml, state);
+    mapped.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    const auto* hostGain = mapped.parameters.getRawParameterValue("output_gain");
+    REQUIRE(hostGain != nullptr);
+    const float hostValue = hostGain->load();
+
+    juce::AudioBuffer<float> expected(2, blockSize), actual(2, blockSize);
+    juce::MidiBuffer notes, controls;
+    notes.addEvent(juce::MidiMessage::noteOn(1, 69, 1.0f), 0);
+    controls = notes;
+    controls.addEvent(juce::MidiMessage::controllerEvent(9, 0, 0), offset);
+    reference.processBlock(expected, notes);
+    mapped.processBlock(actual, controls);
+    REQUIRE(expected.getMagnitude(0, offset) > 0.0f);
+    REQUIRE(expected.getMagnitude(offset, blockSize - offset) > 0.0f);
+    CHECK_THAT(actual.getMagnitude(0, offset), WithinAbs(expected.getMagnitude(0, offset), 1.0e-6f));
+    CHECK(actual.getMagnitude(offset, blockSize - offset) < expected.getMagnitude(offset, blockSize - offset) * 0.05f);
+    CHECK_THAT(hostGain->load(), WithinAbs(hostValue, 1.0e-6f));
+
+    mapped.getStateInformation(state);
+    xml = juce::AudioProcessor::getXmlFromBinary(state.getData(), static_cast<int>(state.getSize()));
+    REQUIRE(xml != nullptr);
+    const auto* savedMappings = xml->getChildByName("MidiCcMappings");
+    REQUIRE(savedMappings != nullptr);
+    const auto* savedBinding = savedMappings->getChildByName("Mapping");
+    REQUIRE(savedBinding != nullptr);
+    CHECK(savedBinding->getStringAttribute("id") == "output_gain");
+    CHECK(savedBinding->getIntAttribute("cc", -1) == 0);
+
+    auto* gainParameter = mapped.parameters.getParameter("output_gain");
+    REQUIRE(gainParameter != nullptr);
+    gainParameter->setValueNotifyingHost(gainParameter->convertTo0to1(-6.0f));
+    CHECK_THAT(mapped.midiCc.valueFor("output_gain"), WithinAbs(-6.0f, 1.0e-6f));
+
+    juce::MidiBuffer fixedVolume;
+    fixedVolume.addEvent(juce::MidiMessage::controllerEvent(1, 7, 0), 0);
+    mapped.processBlock(actual, fixedVolume);
+    CHECK(actual.getMagnitude(0, blockSize) < 1.0e-6f);
+
+    mapped.setStateInformation(legacyState.getData(), static_cast<int>(legacyState.getSize()));
+    CHECK(mapped.midiCc.assignment("output_gain") == -1);
+
+    mapped.midiCc.assignCc("output_gain", 7);
+    fixedVolume.addEvent(juce::MidiMessage::noteOn(1, 69, 1.0f), 0);
+    mapped.processBlock(actual, fixedVolume);
+    CHECK(actual.getMagnitude(0, blockSize) > 1.0e-6f);
+}
+
+TEST_CASE("OpenClapper applies MIDI output gain once to a frozen hit", "[plugin][midi-cc]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    using namespace openclapper::params;
+    OpenClapperProcessor reference, mapped;
+    constexpr int blockSize = 2048;
+    mapped.midiCc.assignCc(kOutputGain, 11);
+    REQUIRE(mapped.midiCc.applyCc(11, 0));
+    const auto hostGain = mapped.parameters.getRawParameterValue(kOutputGain)->load();
+    const auto gain = juce::Decibels::decibelsToGain(mapped.midiCc.valueFor(kOutputGain) - hostGain);
+    REQUIRE(gain < 1.0f);
+
+    for (auto* processor : { &reference, &mapped }) {
+        processor->setRateAndBufferSizeDetails(48000.0, blockSize);
+        processor->prepareToPlay(48000.0, blockSize);
+        processor->parameters.getParameter(kLockIn)->setValueNotifyingHost(1.0f);
+        processor->serviceLockIn();
+        REQUIRE(processor->isClapLockedIn());
+    }
+
+    juce::AudioBuffer<float> expected(2, blockSize), actual(2, blockSize);
+    juce::MidiBuffer notes;
+    notes.addEvent(juce::MidiMessage::noteOn(1, 69, 1.0f), 0);
+    reference.processBlock(expected, notes);
+    mapped.processBlock(actual, notes);
+    const float peak = expected.getMagnitude(0, blockSize);
+    REQUIRE(peak > 0.0f);
+    CHECK_THAT(actual.getMagnitude(0, blockSize), WithinAbs(peak * gain, 1.0e-6f));
+}

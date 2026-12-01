@@ -115,7 +115,8 @@ std::optional<float> outputCeilingDb(const Apvts& state) {
 
 ControlGroup::ControlGroup(Apvts& state, const char* heading, std::initializer_list<ControlSpec> specs,
                            int columns, bool stacked, bool outputSection, int layer)
-    : state_(state), heading_(heading), columns_(columns), stacked_(stacked), outputSection_(outputSection),
+    : midiCc_(state, static_cast<OpenClapperProcessor&>(state.processor).midiCc),
+      state_(state), heading_(heading), columns_(columns), stacked_(stacked), outputSection_(outputSection),
       layer_(layer) {
     if (outputSection_) {
         std::ranges::for_each(std::array<std::tuple<const char*, const char*, const char*>, 3>{{
@@ -170,6 +171,7 @@ ControlGroup::ControlGroup(Apvts& state, const char* heading, std::initializer_l
             chip.setColour(juce::TextButton::textColourOnId, theme::plot);
             addAndMakeVisible(chip);
             chipAttachments_[i] = std::make_unique<Apvts::ButtonAttachment>(state, ids[i], chip);
+            midiCc_.bind(chip, ids[i]);
         });
     }
     refresh();
@@ -180,9 +182,15 @@ void ControlGroup::timerCallback() { refresh(); }
 
 void ControlGroup::refresh() {
     refreshLockButton();
-    std::ranges::for_each(controls_, [this](const std::unique_ptr<juce::Component>& component) {
-        if (auto* control = dynamic_cast<Control*>(component.get()))
+    midiCc_.refresh();
+    const auto& mapping = static_cast<OpenClapperProcessor&>(state_.processor).midiCc;
+    std::ranges::for_each(controls_, [this, &mapping](const std::unique_ptr<juce::Component>& component) {
+        if (auto* control = dynamic_cast<Control*>(component.get())) {
+            control->refreshMidiCc();
             control->setInactiveReason(inactiveReason(state_, control->getComponentID()));
+        }
+        if (auto* noteGate = dynamic_cast<NoteGate*>(component.get())) noteGate->refreshMidiCc();
+        if (auto* eq = dynamic_cast<DualEqKnob*>(component.get())) eq->refreshMidiCc(mapping);
     });
     if (outputSection_) {
         const auto ceiling = outputCeilingDb(state_);

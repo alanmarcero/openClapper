@@ -56,6 +56,7 @@ OpenClapperEditor::OpenClapperEditor(OpenClapperProcessor& instrument)
         }
     };
     content_.addAndMakeVisible(presets_);
+    midiCc_.bind(presets_, params::kPreset);
     content_.addAndMakeVisible(presetLock_);
     previous_.setTooltip("Previous preset");
     next_.setTooltip("Next preset");
@@ -82,6 +83,7 @@ OpenClapperEditor::OpenClapperEditor(OpenClapperProcessor& instrument)
                                    static_cast<juce::Button*>(&audition_) })
         content_.addAndMakeVisible(*button);
     content_.addAndMakeVisible(lock_);
+    midiCc_.bind(lock_, params::kLockIn);
     content_.addAndMakeVisible(lockBadge_);
     content_.addAndMakeVisible(hitLight_);
     content_.addAndMakeVisible(meter_);
@@ -222,6 +224,7 @@ bool OpenClapperEditor::keyPressed(const juce::KeyPress& key) {
 }
 
 void OpenClapperEditor::timerCallback() {
+    midiCc_.refresh();
     // setText repaints the box whenever no menu item matches, which is every edited name.
     const auto name = processor_.presetDisplayName();
     if (presets_.getText() != name) presets_.setText(name, juce::dontSendNotification);

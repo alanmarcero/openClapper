@@ -10,14 +10,14 @@ namespace openclapper::ui {
 
 namespace {
 // A drag moves the value from where it was, so a click never jumps it. Shift-drag is 10 times finer.
-class FineSlider final : public juce::Slider {
+class FineSlider final : public MidiCcPopupGuard<juce::Slider> {
 public:
     FineSlider() { setSliderSnapsToMousePosition(false); }
 
     void mouseDown(const juce::MouseEvent& event) override {
         const int track = std::max(1, getLookAndFeel().getSliderLayout(*this).sliderBounds.getWidth());
         setMouseDragSensitivity(track * (event.mods.isShiftDown() ? 10 : 1));
-        juce::Slider::mouseDown(event);
+        MidiCcPopupGuard<juce::Slider>::mouseDown(event);
     }
 };
 } // namespace
@@ -70,13 +70,14 @@ void LockBadge::paintButton(juce::Graphics& g, bool highlighted, bool) {
 }
 
 Control::Control(Apvts& state, const char* id, const char* caption)
-    : lock_(std::make_unique<LockBadge>(state, id, caption)) {
+    : lock_(std::make_unique<LockBadge>(state, id, caption)),
+      midiCc_(state, static_cast<OpenClapperProcessor&>(state.processor).midiCc) {
     setComponentID(id);
     addAndMakeVisible(*lock_);
     auto* parameter = state.getParameter(id);
     jassert(parameter != nullptr);
     if (dynamic_cast<juce::AudioParameterBool*>(parameter) != nullptr) {
-        toggle_ = std::make_unique<juce::TextButton>();
+        toggle_ = std::make_unique<MidiCcPopupGuard<juce::TextButton>>();
         toggle_->setName(parameter->getName(80));
         toggle_->setTitle(caption);
         // The host name tells a screen reader which layer a Mute or Solo button belongs to.
@@ -92,6 +93,7 @@ Control::Control(Apvts& state, const char* id, const char* caption)
         addAndMakeVisible(*toggle_);
         toggleAttachment_ = std::make_unique<Apvts::ButtonAttachment>(state, id, *toggle_);
         toggle_->onStateChange();
+        midiCc_.bind(*toggle_, id);
         return;
     }
 
@@ -100,6 +102,7 @@ Control::Control(Apvts& state, const char* id, const char* caption)
     label_.setBorderSize({});
     label_.setColour(juce::Label::textColourId, theme::ink);
     addAndMakeVisible(label_);
+    midiCc_.bind(label_, id);
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(parameter)) {
         choice_ = std::make_unique<juce::ComboBox>();
         choice_->setName(parameter->getName(80));
@@ -108,6 +111,7 @@ Control::Control(Apvts& state, const char* id, const char* caption)
         choice_->addItemList(choice->choices, 1);
         addAndMakeVisible(*choice_);
         choiceAttachment_ = std::make_unique<Apvts::ComboBoxAttachment>(state, id, *choice_);
+        midiCc_.bind(*choice_, id);
         return;
     }
 
@@ -122,7 +126,10 @@ Control::Control(Apvts& state, const char* id, const char* caption)
     slider_->setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 22);
     addAndMakeVisible(*slider_);
     sliderAttachment_ = std::make_unique<Apvts::SliderAttachment>(state, id, *slider_);
+    midiCc_.bind(*slider_, id);
 }
+
+void Control::refreshMidiCc() { midiCc_.refresh(); }
 
 void Control::setInactiveReason(const juce::String& reason) {
     setAlpha(reason.isEmpty() ? 1.0f : theme::dimmedAlpha);
@@ -170,18 +177,34 @@ NoteGate::NoteGate(Apvts& state)
         oneShot_.setToggleState(value < 0.5f, juce::dontSendNotification);
         held_.setToggleState(value >= 0.5f, juce::dontSendNotification);
       }),
-      lock_(state, "amp_enabled", "One-shot or Hold notes") {
+      lock_(state, "amp_enabled", "One-shot or Hold notes"),
+      mapping_(static_cast<OpenClapperProcessor&>(state.processor).midiCc),
+      midiCc_(state, mapping_) {
     setComponentID("amp_enabled");
     oneShot_.setTooltip("Play each layer through its one-shot decay.");
     held_.setTooltip("Sustain the body and noise until a matching MIDI note-off.");
     oneShot_.setTitle("One-shot");
     held_.setTitle("Hold notes");
-    oneShot_.onClick = [this] { attachment_.setValueAsCompleteGesture(0.0f); };
-    held_.onClick = [this] { attachment_.setValueAsCompleteGesture(1.0f); };
+    oneShot_.onClick = [this] {
+        mapping_.clearOverrideFor("amp_enabled");
+        attachment_.setValueAsCompleteGesture(0.0f);
+    };
+    held_.onClick = [this] {
+        mapping_.clearOverrideFor("amp_enabled");
+        attachment_.setValueAsCompleteGesture(1.0f);
+    };
     addAndMakeVisible(oneShot_);
     addAndMakeVisible(held_);
     addAndMakeVisible(lock_);
     attachment_.sendInitialUpdate();
+    midiCc_.bind(oneShot_, "amp_enabled");
+    midiCc_.bind(held_, "amp_enabled");
+}
+
+void NoteGate::refreshMidiCc() {
+    const bool held = mapping_.valueFor("amp_enabled") >= 0.5f;
+    oneShot_.setToggleState(!held, juce::dontSendNotification);
+    held_.setToggleState(held, juce::dontSendNotification);
 }
 
 void NoteGate::resized() {
@@ -202,8 +225,11 @@ bool DualEqKnob::GainSlider::hitTest(int x, int y) {
 DualEqKnob::DualEqKnob(Apvts& state, const juce::String& freqId, const juce::String& dbId,
                        const juce::String& title)
     : state_(state), freqId_(freqId), dbId_(dbId), dbLock_(state, dbId, title + " gain"),
-      freqLock_(state, freqId, title + " frequency") {
+      freqLock_(state, freqId, title + " frequency"),
+      midiCc_(state, static_cast<OpenClapperProcessor&>(state.processor).midiCc) {
     setComponentID(dbId);
+    midiCc_.bind(dbSlider_, dbId);
+    midiCc_.bind(dbReadout_, dbId);
     title_.setText(title, juce::dontSendNotification);
     title_.setFont(juce::FontOptions(13.0f, juce::Font::bold));
     title_.setJustificationType(juce::Justification::centred);
@@ -255,6 +281,7 @@ DualEqKnob::DualEqKnob(Apvts& state, const juce::String& freqId, const juce::Str
         if (freqParam == nullptr || freqAttachment_ == nullptr) return;
         const float nextHz = freqParam->convertFrom0to1(freqParam->getValueForText(freqReadout_.getText()));
         freqHz_ = nextHz;
+        static_cast<OpenClapperProcessor&>(state_.processor).midiCc.clearOverrideFor(freqId_);
         freqAttachment_->setValueAsCompleteGesture(nextHz);
         updateFreqReadout();
         repaint();
@@ -411,23 +438,48 @@ void DualEqKnob::mouseExit(const juce::MouseEvent&) {
     repaint();
 }
 
+void DualEqKnob::refreshMidiCc(const MidiCcMapping& mapping) {
+    if (!dbReadout_.isBeingEdited()) {
+        const double gain = dbSlider_.getValue();
+        refreshMidiCcControl(dbSlider_, dbId_, state_, mapping);
+        if (!juce::approximatelyEqual(dbSlider_.getValue(), gain)) updateDbReadout();
+    }
+    if (draggingFreq_ || freqReadout_.isBeingEdited()) return;
+    const float hz = mapping.valueFor(freqId_);
+    if (!juce::approximatelyEqual(hz, freqHz_)) {
+        freqHz_ = hz;
+        updateFreqReadout();
+        repaint();
+    }
+}
+
 void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
     if (event.mods.isPopupMenu()) {
-        if (event.eventComponent != &freqReadout_ || freqAttachment_ == nullptr) return;
+        if (event.eventComponent != &freqReadout_ || freqAttachment_ == nullptr) {
+            auto& mapping = static_cast<OpenClapperProcessor&>(state_.processor).midiCc;
+            mapping.showMenu(hitsOuterRing(event.position) ? freqId_ : dbId_, *this);
+            return;
+        }
         auto* param = state_.getParameter(freqId_);
         if (param == nullptr) return;
         const auto [minMidi, maxMidi] = params::eqBandMidiLimits(freqId_);
         const int current = suite::eq::nearestMidi(freqHz_, minMidi, maxMidi);
         auto menu = suite::eq::noteMenu(minMidi, maxMidi, current, 1);
+        juce::PopupMenu midiCc;
+        static_cast<OpenClapperProcessor&>(state_.processor).midiCc.addMenuItems(midiCc, freqId_);
+        menu.addSubMenu("MIDI CC", midiCc);
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&freqReadout_),
-            [this, minMidi, maxMidi](int itemId) {
+            [safe = juce::Component::SafePointer<DualEqKnob>(this), minMidi, maxMidi](int itemId) {
+                if (safe == nullptr) return;
+                if (static_cast<OpenClapperProcessor&>(safe->state_.processor).midiCc.applyMenuItem(safe->freqId_, itemId)) return;
                 const auto midi = suite::eq::midiFromNoteItem(itemId, 1, minMidi, maxMidi);
-                if (!midi || freqAttachment_ == nullptr) return;
+                if (!midi || safe->freqAttachment_ == nullptr) return;
                 const float hz = suite::eq::noteToHz(*midi);
-                freqHz_ = hz;
-                freqAttachment_->setValueAsCompleteGesture(hz);
-                updateFreqReadout();
-                repaint();
+                safe->freqHz_ = hz;
+                static_cast<OpenClapperProcessor&>(safe->state_.processor).midiCc.clearOverrideFor(safe->freqId_);
+                safe->freqAttachment_->setValueAsCompleteGesture(hz);
+                safe->updateFreqReadout();
+                safe->repaint();
             });
         return;
     }
@@ -460,11 +512,13 @@ void DualEqKnob::mouseUp(const juce::MouseEvent&) {
 }
 
 void DualEqKnob::mouseDoubleClick(const juce::MouseEvent& event) {
+    if (event.mods.isPopupMenu()) return;
     if (!hitsOuterRing(event.position) || freqAttachment_ == nullptr) return;
     auto* param = state_.getParameter(freqId_);
     if (param == nullptr) return;
     const float defaultHz = param->convertFrom0to1(param->getDefaultValue());
     freqHz_ = defaultHz;
+    static_cast<OpenClapperProcessor&>(state_.processor).midiCc.clearOverrideFor(freqId_);
     freqAttachment_->setValueAsCompleteGesture(defaultHz);
     repaint();
 }
@@ -479,6 +533,7 @@ void DualEqKnob::mouseWheelMove(const juce::MouseEvent& event, const juce::Mouse
     const float nextNorm = std::clamp(param->convertTo0to1(freqHz_) + direction * semitoneStep, 0.0f, 1.0f);
     const float nextHz = param->convertFrom0to1(nextNorm);
     freqHz_ = nextHz;
+    static_cast<OpenClapperProcessor&>(state_.processor).midiCc.clearOverrideFor(freqId_);
     freqAttachment_->setValueAsCompleteGesture(nextHz);
     repaint();
 }

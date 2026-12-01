@@ -202,12 +202,14 @@ void ClapEngine::process(
     if (settings.bypass || numChannels < 2 || channels == nullptr || numSamples < 0) {
         return;
     }
+    if (!settings.useLegacyCcVolume) ccVolume_ = 1.0f;
+    if (!settings.useLegacyCcBrightness) ccBrightness_ = 1.0f;
 
     // Process MIDI Control Changes
     for (const auto& cc : controlChanges) {
-        if (cc.controller == 7) {
+        if (cc.controller == 7 && settings.useLegacyCcVolume) {
             ccVolume_ = static_cast<float>(cc.value) / 127.0f;
-        } else if (cc.controller == 74) {
+        } else if (cc.controller == 74 && settings.useLegacyCcBrightness) {
             ccBrightness_ = static_cast<float>(cc.value) / 127.0f;
         } else if (cc.controller == 120 || cc.controller == 123) {
             for (auto& voice : voices_) {

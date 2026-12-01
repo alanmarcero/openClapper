@@ -33,6 +33,7 @@ public:
 private:
     void timerCallback() override;
     void refreshLockButton();
+    MidiCcControlBindings midiCc_;
     Apvts& state_;
     juce::String heading_;
     int columns_;
@@ -45,7 +46,7 @@ private:
     juce::Label outputCeiling_;
     juce::StringArray paramIds_;
     juce::TextButton lockButton_;
-    std::array<juce::TextButton, 2> chips_;
+    std::array<MidiCcPopupGuard<juce::TextButton>, 2> chips_;
     std::array<std::unique_ptr<Apvts::ButtonAttachment>, 2> chipAttachments_;
     std::vector<std::unique_ptr<juce::Component>> controls_;
 };

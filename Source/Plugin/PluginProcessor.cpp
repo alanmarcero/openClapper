@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include "../suite/MidiCcSpans.h"
 #include "Parameters.h"
 #include "PluginEditor.h"
 #include "Presets.h"
@@ -27,11 +28,32 @@ OpenClapperProcessor::OpenClapperProcessor()
     undo_.clear();
     ab_.setBoth(captureSoundState());
     setLatencySamples(openclapper::core::ClapEngine::kLatencySamples);
+    if (juce::MessageManager::getInstanceWithoutCreating() != nullptr) startTimerHz(30);
 }
 
 OpenClapperProcessor::~OpenClapperProcessor() {
+    stopTimer();
     cancelPendingUpdate();
     std::ranges::for_each(getParameters(), [this](juce::AudioProcessorParameter* parameter) { parameter->removeListener(this); });
+}
+
+void OpenClapperProcessor::timerCallback() {
+    const auto preset = midiCc.overrideFor(openclapper::params::kPreset);
+    const int index = preset ? static_cast<int>(*preset) : -1;
+    if (index >= 0 && index != lastMidiPreset_ && index != getCurrentProgram())
+        setCurrentProgram(index);
+    lastMidiPreset_ = index;
+    const auto value = midiCc.overrideFor(openclapper::params::kLockIn);
+    const std::optional<bool> midiLock = value ? std::optional<bool>{*value > 0.5f} : std::nullopt;
+    if (midiLock != lastMidiLock_) {
+        lastMidiLock_ = midiLock;
+        const bool want = midiCc.valueFor(openclapper::params::kLockIn) > 0.5f;
+        if (want != isClapLockedIn()) {
+            lockRenderPending_.store(want);
+            clearLockRequested_.store(!want);
+            serviceLockIn();
+        }
+    }
 }
 
 // Loads change parameters too. They hold loading_ above 0, so only edits set the flag.
@@ -57,10 +79,7 @@ void OpenClapperProcessor::prepareToPlay(double sampleRate, int) {
 }
 
 double OpenClapperProcessor::getTailLengthSeconds() const {
-    const auto value = [this](const char* id) {
-        const auto* parameter = parameters.getRawParameterValue(id);
-        return parameter != nullptr ? parameter->load(std::memory_order_relaxed) : 0.0f;
-    };
+    const auto value = [this](const char* id) { return midiCc.valueFor(id); };
 
     const double burstCount = value(openclapper::params::kPreBursts);
     const double spreadMs = value(openclapper::params::kPreSpread);
@@ -147,7 +166,7 @@ void OpenClapperProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         }
     }
 
-    const auto settings = openclapper::params::readSettings(parameters);
+    auto settings = openclapper::params::readSettings(parameters, &midiCc);
     if (!std::isfinite(transport.bpm) || transport.bpm <= 0.0) transport.bpm = 138.0;
     displayBpm.store(static_cast<float>(transport.bpm), std::memory_order_relaxed);
     if (playFrozen(buffer, midi, transport)) return;
@@ -194,6 +213,8 @@ void OpenClapperProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
                 .noteOff = message.isNoteOff(), .channel = message.getChannel()});
         } else if (message.isController()) {
             const openclapper::core::MidiCcEvent cc{0, message.getControllerNumber(), message.getControllerValue()};
+            if (midiCc.applyCc(cc.controller, cc.value))
+                settings = openclapper::params::readSettings(parameters, &midiCc);
             std::array<float*, 2> main{buffer.getWritePointer(0), buffer.getWritePointer(1)};
             engine_.process(settings, eventTransport(offset), {}, main.data(), 2, 0, std::span(&cc, 1));
         }
@@ -346,6 +367,8 @@ void OpenClapperProcessor::applySoundTree(const juce::ValueTree& incoming, Apply
     undo_.suspend();
     ++loading_;
     auto state = incoming.createCopy();
+    if (kind == ApplyKind::session) midiCc.restoreState(state);
+    state.removeChild(state.getChildWithName("MidiCcMappings"), nullptr);
     state.removeChild(state.getChildWithName("ABCompare"), nullptr);
     juce::MemoryBlock wavBlock;
     const auto wavText = state.getProperty("locked_wav").toString();
@@ -436,7 +459,8 @@ void OpenClapperProcessor::getStateInformation(juce::MemoryBlock& destData) {
         std::lock_guard<std::mutex> guard(freezeMutex_);
         frozen = freeze_;
     }
-    if (frozen != nullptr && frozen->audio.getNumSamples() > 0) {
+    if (parameters.getRawParameterValue(openclapper::params::kLockIn)->load() > 0.5f
+        && frozen != nullptr && frozen->audio.getNumSamples() > 0) {
         juce::MemoryBlock wav;
         std::unique_ptr<juce::OutputStream> stream(new juce::MemoryOutputStream(wav, false));
         juce::WavAudioFormat format;
@@ -452,6 +476,7 @@ void OpenClapperProcessor::getStateInformation(juce::MemoryBlock& destData) {
     if (editorWidth_.load() > 0) state.setProperty("editor_width", editorWidth_.load(), nullptr);
     if (editorHeight_.load() > 0) state.setProperty("editor_height", editorHeight_.load(), nullptr);
     ab_.write(state);
+    midiCc.writeState(state);
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     copyXmlToBinary(*xml, destData);
 }
@@ -560,15 +585,15 @@ void OpenClapperProcessor::handleAsyncUpdate() {
 
 void OpenClapperProcessor::serviceLockIn() {
     if (clearLockRequested_.exchange(false)) clearFreeze();
-    const auto* lock = parameters.getRawParameterValue(openclapper::params::kLockIn);
-    if (lock == nullptr || lock->load() <= 0.5f) {
+    if (midiCc.valueFor(openclapper::params::kLockIn) <= 0.5f) {
         lockRenderPending_.store(false);
         clearFreeze();
         return;
     }
     if (!lockRenderPending_.exchange(false)) return;
     double sampleRate = 48000.0;
-    storeFreeze(renderHitBuffer(sampleRate), sampleRate);
+    const float hostGain = parameters.getRawParameterValue(openclapper::params::kOutputGain)->load();
+    storeFreeze(renderHitBuffer(sampleRate, hostGain), sampleRate);
 }
 
 bool OpenClapperProcessor::isClapLockedIn() const noexcept {
@@ -591,7 +616,7 @@ void OpenClapperProcessor::clearFreeze() {
     freezePlayhead_.store(-1.0);
 }
 
-juce::AudioBuffer<float> OpenClapperProcessor::renderHitBuffer(double& sampleRate) const {
+juce::AudioBuffer<float> OpenClapperProcessor::renderHitBuffer(double& sampleRate, float outputGainDb) const {
     sampleRate = 48000.0;
     const int samples = std::clamp(
         static_cast<int>(std::ceil((getTailLengthSeconds() + 0.2) * sampleRate)),
@@ -600,7 +625,8 @@ juce::AudioBuffer<float> OpenClapperProcessor::renderHitBuffer(double& sampleRat
 
     openclapper::core::ClapEngine engine;
     engine.prepare(sampleRate);
-    const auto settings = openclapper::params::readSettings(parameters);
+    auto settings = openclapper::params::readSettings(parameters, &midiCc);
+    settings.effects.outputGainDb = outputGainDb;
     openclapper::core::Transport transport;
     transport.bpm = 138.0;
     transport.ppqPosition = 0.0;
@@ -644,13 +670,12 @@ bool OpenClapperProcessor::writeWavFile(const juce::File& destination, const juc
 
 bool OpenClapperProcessor::playFrozen(juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi,
                                       const openclapper::core::Transport& transport) {
-    const auto* lock = parameters.getRawParameterValue(openclapper::params::kLockIn);
     std::shared_ptr<const Freeze> frozen;
     {
         std::lock_guard<std::mutex> guard(freezeMutex_);
         frozen = freeze_;
     }
-    if (lock == nullptr || lock->load() <= 0.5f || frozen == nullptr || frozen->audio.getNumSamples() < 2) {
+    if (midiCc.valueFor(openclapper::params::kLockIn) <= 0.5f || frozen == nullptr || frozen->audio.getNumSamples() < 2) {
         if (playingFreeze_) {
             engine_.reset();
             playingFreeze_ = false;
@@ -679,24 +704,30 @@ bool OpenClapperProcessor::playFrozen(juce::AudioBuffer<float>& buffer, const ju
     }
 
     float peak = 0.0f;
-    for (int i = 0; i < buffer.getNumSamples(); ++i) {
-        if (i == restart) position = 0.0;
-        float sampleL = 0.0f;
-        float sampleR = 0.0f;
-        if (position >= 0.0 && position < static_cast<double>(frames - 1)) {
-            const int index = static_cast<int>(position);
-            const float fraction = static_cast<float>(position - static_cast<double>(index));
-            sampleL = left[index] + fraction * (left[index + 1] - left[index]);
-            sampleR = right[index] + fraction * (right[index + 1] - right[index]);
-            position += step;
-            if (position >= frames) position = -1.0;
-        } else if (position >= 0.0) {
-            position = -1.0;
+    const auto* rawGain = parameters.getRawParameterValue(openclapper::params::kOutputGain);
+    renderMidiCcSpans(midi, buffer.getNumSamples(), midiCc, [&](int start, int length) {
+        const float gain = juce::Decibels::decibelsToGain(midiCc.valueFor(rawGain) - rawGain->load(std::memory_order_relaxed));
+        for (int i = start; i < start + length; ++i) {
+            if (i == restart) position = 0.0;
+            float sampleL = 0.0f;
+            float sampleR = 0.0f;
+            if (position >= 0.0 && position < static_cast<double>(frames - 1)) {
+                const int index = static_cast<int>(position);
+                const float fraction = static_cast<float>(position - static_cast<double>(index));
+                sampleL = left[index] + fraction * (left[index + 1] - left[index]);
+                sampleR = right[index] + fraction * (right[index + 1] - right[index]);
+                position += step;
+                if (position >= frames) position = -1.0;
+            } else if (position >= 0.0) {
+                position = -1.0;
+            }
+            sampleL *= gain;
+            sampleR *= gain;
+            buffer.setSample(0, i, sampleL);
+            if (buffer.getNumChannels() > 1) buffer.setSample(1, i, sampleR);
+            peak = std::max(peak, std::max(std::abs(sampleL), std::abs(sampleR)));
         }
-        buffer.setSample(0, i, sampleL);
-        if (buffer.getNumChannels() > 1) buffer.setSample(1, i, sampleR);
-        peak = std::max(peak, std::max(std::abs(sampleL), std::abs(sampleR)));
-    }
+    });
     freezePlayhead_.store(position);
 
     float shownPeak = displayPeak.load(std::memory_order_relaxed);
@@ -721,7 +752,7 @@ juce::File OpenClapperProcessor::renderHitWav(const juce::File& destination) {
         && writeWavFile(destination, frozen->audio, frozen->sampleRate))
         return destination;
     double sampleRate = 48000.0;
-    const auto buffer = renderHitBuffer(sampleRate);
+    const auto buffer = renderHitBuffer(sampleRate, midiCc.valueFor(openclapper::params::kOutputGain));
     return writeWavFile(destination, buffer, sampleRate) ? destination : juce::File();
 }
 

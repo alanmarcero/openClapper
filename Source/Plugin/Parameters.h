@@ -5,6 +5,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <utility>
 
+class MidiCcMapping;
+
 namespace openclapper::params {
 
 // Pre-Clap Flam (Micro-bursts)
@@ -130,6 +132,7 @@ juce::String formatEqNote(float hz, int minMidi, int maxMidi);
 float parseEqNoteOrHz(const juce::String& text, int minMidi, int maxMidi);
 
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
-openclapper::core::EngineSettings readSettings(const juce::AudioProcessorValueTreeState& apvts);
+openclapper::core::EngineSettings readSettings(const juce::AudioProcessorValueTreeState& apvts,
+                                     const MidiCcMapping* midiCc = nullptr);
 
 } // namespace openclapper::params

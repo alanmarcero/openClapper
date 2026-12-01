@@ -1,4 +1,5 @@
 #include "Parameters.h"
+#include "../suite/MidiCcMapping.h"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -307,113 +308,122 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
     return { params.begin(), params.end() };
 }
 
-openclapper::core::EngineSettings readSettings(const juce::AudioProcessorValueTreeState& apvts) {
+openclapper::core::EngineSettings readSettings(const juce::AudioProcessorValueTreeState& apvts,
+                                     const MidiCcMapping* midiCc) {
+    const auto valueOf = [midiCc](const std::atomic<float>* raw) {
+        return midiCc != nullptr ? midiCc->valueFor(raw) : raw->load(std::memory_order_relaxed);
+    };
+    const auto value = [&](juce::StringRef id) { return valueOf(apvts.getRawParameterValue(id)); };
     openclapper::core::EngineSettings s;
+    if (midiCc != nullptr) {
+        s.useLegacyCcVolume = !midiCc->hasMapping(7);
+        s.useLegacyCcBrightness = !midiCc->hasMapping(74);
+    }
 
     // Pre-Clap Flam
-    s.synth.preClapCount = static_cast<int>(*apvts.getRawParameterValue(kPreBursts));
+    s.synth.preClapCount = static_cast<int>(value(kPreBursts));
     s.synth.preClapSpreadMs = std::min(openclapper::core::kMaxTimingOffsetMs,
-        std::max(0.0f, apvts.getRawParameterValue(kPreSpread)->load()));
-    s.synth.preClapDecayMs = *apvts.getRawParameterValue(kPreDecay);
-    s.synth.preClapJitter = *apvts.getRawParameterValue(kPreJitter);
+        std::max(0.0f, value(kPreSpread)));
+    s.synth.preClapDecayMs = value(kPreDecay);
+    s.synth.preClapJitter = value(kPreJitter);
     if (const auto* pFlamSpread = apvts.getRawParameterValue(kFlamSpread)) {
-        s.synth.preClapFlamSpread = *pFlamSpread;
+        s.synth.preClapFlamSpread = valueOf(pFlamSpread);
     }
-    s.synth.preClapLevel = *apvts.getRawParameterValue(kPreLevel);
+    s.synth.preClapLevel = value(kPreLevel);
 
     // Resonant Body / Tone
-    s.synth.toneQ = *apvts.getRawParameterValue(kToneQ);
-    s.synth.toneDecayMs = *apvts.getRawParameterValue(kToneDecay);
-    s.synth.tonePitchEnv = *apvts.getRawParameterValue(kTonePitchEnv);
-    s.synth.tonePitchDecayMs = *apvts.getRawParameterValue(kTonePitchDecay);
-    s.synth.toneHPF = *apvts.getRawParameterValue(kToneHPF);
-    s.synth.toneLPF = *apvts.getRawParameterValue(kToneLPF);
-    s.synth.toneLevel = *apvts.getRawParameterValue(kToneLevel);
+    s.synth.toneQ = value(kToneQ);
+    s.synth.toneDecayMs = value(kToneDecay);
+    s.synth.tonePitchEnv = value(kTonePitchEnv);
+    s.synth.tonePitchDecayMs = value(kTonePitchDecay);
+    s.synth.toneHPF = value(kToneHPF);
+    s.synth.toneLPF = value(kToneLPF);
+    s.synth.toneLevel = value(kToneLevel);
     if (const auto* pImpact = apvts.getRawParameterValue(kImpactPunch)) {
-        s.synth.impactPunch = *pImpact;
+        s.synth.impactPunch = valueOf(pImpact);
     }
 
     // Noise & Sizzle
-    s.synth.noiseType = static_cast<openclapper::core::NoiseType>(static_cast<int>(*apvts.getRawParameterValue(kNoiseType)));
+    s.synth.noiseType = static_cast<openclapper::core::NoiseType>(static_cast<int>(value(kNoiseType)));
     s.synth.noiseAttackMs = std::min(openclapper::core::kMaxTimingOffsetMs,
-        std::max(0.0f, apvts.getRawParameterValue(kNoiseAttack)->load()));
-    s.synth.noiseHoldMs = *apvts.getRawParameterValue(kNoiseHold);
-    s.synth.noiseDecayMs = *apvts.getRawParameterValue(kNoiseDecay);
-    s.synth.noiseCurve = *apvts.getRawParameterValue(kNoiseCurve);
-    s.synth.noiseHPF = *apvts.getRawParameterValue(kNoiseHPF);
-    s.synth.noiseLPF = *apvts.getRawParameterValue(kNoiseLPF);
+        std::max(0.0f, value(kNoiseAttack)));
+    s.synth.noiseHoldMs = value(kNoiseHold);
+    s.synth.noiseDecayMs = value(kNoiseDecay);
+    s.synth.noiseCurve = value(kNoiseCurve);
+    s.synth.noiseHPF = value(kNoiseHPF);
+    s.synth.noiseLPF = value(kNoiseLPF);
     if (const auto* pNoiseRes = apvts.getRawParameterValue(kNoiseResonance)) {
-        s.synth.noiseResonance = *pNoiseRes;
+        s.synth.noiseResonance = valueOf(pNoiseRes);
     }
-    s.synth.noiseStereoWidth = *apvts.getRawParameterValue(kNoiseStereoWidth);
-    s.synth.noiseLevel = *apvts.getRawParameterValue(kNoiseLevel);
+    s.synth.noiseStereoWidth = value(kNoiseStereoWidth);
+    s.synth.noiseLevel = value(kNoiseLevel);
 
     // Click
     if (const auto* pClickType = apvts.getRawParameterValue(kClickType)) {
-        s.synth.clickType = static_cast<openclapper::core::ClickType>(static_cast<int>(*pClickType));
+        s.synth.clickType = static_cast<openclapper::core::ClickType>(static_cast<int>(valueOf(pClickType)));
     }
-    s.synth.clickLevel = *apvts.getRawParameterValue(kClickLevel);
-    s.synth.clickFreqHz = *apvts.getRawParameterValue(kClickFreq);
-    s.synth.clickDecayMs = *apvts.getRawParameterValue(kClickDecay);
+    s.synth.clickLevel = value(kClickLevel);
+    s.synth.clickFreqHz = value(kClickFreq);
+    s.synth.clickDecayMs = value(kClickDecay);
 
     // Effects
-    s.effects.distType = static_cast<openclapper::core::DistortionType>(static_cast<int>(*apvts.getRawParameterValue(kDistType)));
-    s.effects.distDrive = *apvts.getRawParameterValue(kDistDrive);
-    s.effects.distTone = *apvts.getRawParameterValue(kDistTone);
-    s.effects.distMix = *apvts.getRawParameterValue(kDistMix);
+    s.effects.distType = static_cast<openclapper::core::DistortionType>(static_cast<int>(value(kDistType)));
+    s.effects.distDrive = value(kDistDrive);
+    s.effects.distTone = value(kDistTone);
+    s.effects.distMix = value(kDistMix);
 
-    s.effects.compressor.thresholdDb = *apvts.getRawParameterValue(kCompThresh);
-    s.effects.compressor.ratio = *apvts.getRawParameterValue(kCompRatio);
-    s.effects.compressor.attackMs = *apvts.getRawParameterValue(kCompAttack);
-    s.effects.compressor.releaseMs = *apvts.getRawParameterValue(kCompRelease);
-    s.effects.compressor.makeupDb = *apvts.getRawParameterValue(kCompMakeup);
-    s.effects.compressor.mix = *apvts.getRawParameterValue(kCompMix);
+    s.effects.compressor.thresholdDb = value(kCompThresh);
+    s.effects.compressor.ratio = value(kCompRatio);
+    s.effects.compressor.attackMs = value(kCompAttack);
+    s.effects.compressor.releaseMs = value(kCompRelease);
+    s.effects.compressor.makeupDb = value(kCompMakeup);
+    s.effects.compressor.mix = value(kCompMix);
 
-    s.effects.limiter.ceilingDb = *apvts.getRawParameterValue(kLimiterCeiling);
-    s.effects.limiter.releaseMs = *apvts.getRawParameterValue(kLimiterRelease);
-    s.effects.limiter.enabled = *apvts.getRawParameterValue(kLimiterEnabled) > 0.5f;
+    s.effects.limiter.ceilingDb = value(kLimiterCeiling);
+    s.effects.limiter.releaseMs = value(kLimiterRelease);
+    s.effects.limiter.enabled = value(kLimiterEnabled) > 0.5f;
 
     if (const auto* echo = apvts.getRawParameterValue(kEchoMix))
-        s.effects.echoMix = *echo;
+        s.effects.echoMix = valueOf(echo);
     if (const auto* tracking = apvts.getRawParameterValue(kKeyTracking))
-        s.synth.keyTracking = *tracking;
+        s.synth.keyTracking = valueOf(tracking);
 
-    s.effects.reverbSize = *apvts.getRawParameterValue(kReverbSize);
-    s.effects.reverbDecayMs = *apvts.getRawParameterValue(kReverbDecay);
-    s.effects.reverbDamp = *apvts.getRawParameterValue(kReverbDamp);
-    s.effects.reverbGateMs = *apvts.getRawParameterValue(kReverbGate);
-    s.effects.reverbMix = *apvts.getRawParameterValue(kReverbMix);
+    s.effects.reverbSize = value(kReverbSize);
+    s.effects.reverbDecayMs = value(kReverbDecay);
+    s.effects.reverbDamp = value(kReverbDamp);
+    s.effects.reverbGateMs = value(kReverbGate);
+    s.effects.reverbMix = value(kReverbMix);
 
-    s.effects.reverseMode = static_cast<openclapper::core::ReverseSyncMode>(static_cast<int>(*apvts.getRawParameterValue(kReverseMode)));
-    s.effects.reverseMix = *apvts.getRawParameterValue(kReverseMix);
+    s.effects.reverseMode = static_cast<openclapper::core::ReverseSyncMode>(static_cast<int>(value(kReverseMode)));
+    s.effects.reverseMix = value(kReverseMix);
 
-    s.effects.eq.lowFreqHz = *apvts.getRawParameterValue(kEqLowFreq);
-    s.effects.eq.lowGainDb = *apvts.getRawParameterValue(kEqLowDb);
-    s.effects.eq.midFreqHz = *apvts.getRawParameterValue(kEqMidFreq);
-    s.effects.eq.midGainDb = *apvts.getRawParameterValue(kEqMidDb);
-    s.effects.eq.highFreqHz = *apvts.getRawParameterValue(kEqHighFreq);
-    s.effects.eq.highGainDb = *apvts.getRawParameterValue(kEqHighDb);
-    s.effects.stereoWidth = *apvts.getRawParameterValue(kStereoWidth);
-    s.effects.outputGainDb = *apvts.getRawParameterValue(kOutputGain);
+    s.effects.eq.lowFreqHz = value(kEqLowFreq);
+    s.effects.eq.lowGainDb = value(kEqLowDb);
+    s.effects.eq.midFreqHz = value(kEqMidFreq);
+    s.effects.eq.midGainDb = value(kEqMidDb);
+    s.effects.eq.highFreqHz = value(kEqHighFreq);
+    s.effects.eq.highGainDb = value(kEqHighDb);
+    s.effects.stereoWidth = value(kStereoWidth);
+    s.effects.outputGainDb = value(kOutputGain);
 
     for (size_t layer = 0; layer < kLayerNames.size(); ++layer) {
-        s.synth.layers[layer].mute = *apvts.getRawParameterValue(kLayerMute[layer]) > 0.5f;
-        s.synth.layers[layer].solo = *apvts.getRawParameterValue(kLayerSolo[layer]) > 0.5f;
+        s.synth.layers[layer].mute = value(kLayerMute[layer]) > 0.5f;
+        s.synth.layers[layer].solo = value(kLayerSolo[layer]) > 0.5f;
         if (layer < kLayerVelocity.size())
-            s.synth.layers[layer].velocityResponse = *apvts.getRawParameterValue(kLayerVelocity[layer]);
+            s.synth.layers[layer].velocityResponse = value(kLayerVelocity[layer]);
     }
-    s.keyLow = static_cast<int>(*apvts.getRawParameterValue("key_low"));
-    s.keyHigh = static_cast<int>(*apvts.getRawParameterValue("key_high"));
-    s.velocityLow = static_cast<int>(*apvts.getRawParameterValue("velocity_low"));
-    s.velocityHigh = static_cast<int>(*apvts.getRawParameterValue("velocity_high"));
-    s.chokeGroup = static_cast<int>(*apvts.getRawParameterValue("choke_group"));
-    s.rollDivision = static_cast<int>(*apvts.getRawParameterValue("roll_division"));
-    s.rollHits = static_cast<int>(*apvts.getRawParameterValue("roll_hits"));
-    s.synth.ampEnabled = *apvts.getRawParameterValue("amp_enabled") > 0.5f;
-    s.synth.ampAttackMs = *apvts.getRawParameterValue("amp_attack");
-    s.synth.ampDecayMs = *apvts.getRawParameterValue("amp_decay");
-    s.synth.ampSustain = *apvts.getRawParameterValue("amp_sustain");
-    s.synth.ampReleaseMs = *apvts.getRawParameterValue("amp_release");
+    s.keyLow = static_cast<int>(value("key_low"));
+    s.keyHigh = static_cast<int>(value("key_high"));
+    s.velocityLow = static_cast<int>(value("velocity_low"));
+    s.velocityHigh = static_cast<int>(value("velocity_high"));
+    s.chokeGroup = static_cast<int>(value("choke_group"));
+    s.rollDivision = static_cast<int>(value("roll_division"));
+    s.rollHits = static_cast<int>(value("roll_hits"));
+    s.synth.ampEnabled = value("amp_enabled") > 0.5f;
+    s.synth.ampAttackMs = value("amp_attack");
+    s.synth.ampDecayMs = value("amp_decay");
+    s.synth.ampSustain = value("amp_sustain");
+    s.synth.ampReleaseMs = value("amp_release");
     return s;
 }
 

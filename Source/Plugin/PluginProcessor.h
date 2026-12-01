@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../suite/MidiCcMapping.h"
+
 #include "ClapEngine.h"
 #include "suite/AbSlots.h"
 #include "suite/ParameterUndo.h"
@@ -12,7 +14,8 @@
 
 class OpenClapperProcessor : public juce::AudioProcessor,
                             private juce::AudioProcessorParameter::Listener,
-                            private juce::AsyncUpdater {
+                            private juce::AsyncUpdater,
+                            private juce::Timer {
 public:
     OpenClapperProcessor();
     ~OpenClapperProcessor() override;
@@ -80,6 +83,7 @@ public:
     [[nodiscard]] bool isClapLockedIn() const noexcept;
 
     juce::AudioProcessorValueTreeState parameters;
+    MidiCcMapping midiCc{parameters};
 
     // The editor reads these two with exchange(). Each keeps its extreme since the last read.
     std::atomic<float> displayPeak{ 0.0f };
@@ -93,6 +97,9 @@ public:
     std::atomic<uint32_t> displayDroppedCount{ 0 };
 
 private:
+    void timerCallback() override;
+    int lastMidiPreset_ = -1;
+    std::optional<bool> lastMidiLock_;
     enum class ApplyKind { session, slot, undo };
 
     void syncLocksToState();
@@ -104,7 +111,7 @@ private:
     void parameterValueChanged(int index, float newValue) override;
     void parameterGestureChanged(int, bool) override {}
     void handleAsyncUpdate() override;
-    [[nodiscard]] juce::AudioBuffer<float> renderHitBuffer(double& sampleRate) const;
+    [[nodiscard]] juce::AudioBuffer<float> renderHitBuffer(double& sampleRate, float outputGainDb) const;
     [[nodiscard]] bool playFrozen(juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi,
                                   const openclapper::core::Transport& transport);
     void storeFreeze(juce::AudioBuffer<float> buffer, double sampleRate);

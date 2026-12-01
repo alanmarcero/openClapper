@@ -63,6 +63,8 @@ inline constexpr std::array<double, 5> kRollDivisionBeats{0.0, 0.5, 0.25, 0.125,
 struct EngineSettings {
     ClapSynthSettings synth{};
     ClapEffectSettings effects{};
+    bool useLegacyCcVolume = true;
+    bool useLegacyCcBrightness = true;
     bool bypass = false;
     int keyLow = 0, keyHigh = 127;
     int velocityLow = 1, velocityHigh = 127;
