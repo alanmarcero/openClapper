@@ -1,5 +1,10 @@
 # Changelog
 
+## v3.12.8
+
+- Schedules triggered clap repeats on the host grid.
+- Adds right-click MIDI CC parameter assignments saved with the session.
+
 ## v3.12.7
 
 - Caps `locked_wav` Base64 size, byte size, channel count, sample rate, and frame count before decoding and allocating frozen hit buffers.
