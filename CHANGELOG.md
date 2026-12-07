@@ -1,5 +1,10 @@
 # Changelog
 
+## v3.12.9
+
+- Unifies parameter locking across all parameters under a single Right/Alt-click `Lock Param` menu item (checked when enabled) and removes separate lock icons and section locks.
+- Adds a Value submenu alongside MIDI CC in knob/control right-click menus.
+
 ## v3.12.8
 
 - Schedules triggered clap repeats on the host grid.
