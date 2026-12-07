@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <unordered_map>
 #include <vector>
 
@@ -140,14 +141,99 @@ public:
         return true;
     }
 
+    void addValueMenuItems(juce::PopupMenu& menu, juce::StringRef id, std::vector<float>& values,
+                           int firstId = 20000) const {
+        values.clear();
+        const auto* entry = find(id);
+        if (entry == nullptr) return;
+        auto& parameter = entry->parameter;
+        const auto range = parameter.getNormalisableRange();
+        const float currentNorm = parameter.convertTo0to1(entry->effectiveValue());
+
+        auto addValue = [&](float norm) {
+            const int itemId = firstId + static_cast<int>(values.size());
+            values.push_back(norm);
+            menu.addItem(itemId, parameter.getText(norm, 64), true, std::fabs(currentNorm - norm) < 1e-4f);
+        };
+
+        const bool isInt = dynamic_cast<juce::AudioParameterInt*>(&parameter) != nullptr
+                           || dynamic_cast<juce::AudioParameterChoice*>(&parameter) != nullptr
+                           || dynamic_cast<juce::AudioParameterBool*>(&parameter) != nullptr;
+        const bool discreteFloat = !isInt && range.interval >= 1.0f && range.skew == 1.0f
+                                   && (range.end - range.start) <= 32.0f * range.interval;
+        if (isInt || discreteFloat) {
+            const int lo = juce::roundToInt(range.start);
+            const int hi = juce::roundToInt(range.end);
+            const int count = hi - lo + 1;
+            if (discreteFloat) {
+                const int step = std::max(1, juce::roundToInt(range.interval));
+                const int steps = (hi - lo) / step + 1;
+                std::ranges::for_each(std::views::iota(0, steps), [&](int i) {
+                    addValue(parameter.convertTo0to1(static_cast<float>(lo + i * step)));
+                });
+                return;
+            }
+            if (count <= 32) {
+                std::ranges::for_each(std::views::iota(lo, hi + 1), [&](int v) {
+                    addValue(parameter.convertTo0to1(static_cast<float>(v)));
+                });
+                return;
+            }
+            if (count <= 260) {
+                const int step = count <= 130 ? 5 : 10;
+                const int anchor = (lo == 0 && hi == 254) ? 127 : 0;
+                int prev = lo - 1;
+                auto pushInt = [&](int v) {
+                    v = juce::jlimit(lo, hi, v);
+                    if (v <= prev) return;
+                    addValue(parameter.convertTo0to1(static_cast<float>(v)));
+                    prev = v;
+                };
+                pushInt(lo);
+                const int firstDisp = static_cast<int>(std::ceil(static_cast<double>(lo - anchor) / static_cast<double>(step))) * step;
+                const int ticks = std::max(0, (hi - anchor - firstDisp + step - 1) / step);
+                std::ranges::for_each(std::views::iota(0, ticks), [&](int i) {
+                    pushInt(anchor + firstDisp + i * step);
+                });
+                pushInt(hi);
+                return;
+            }
+        }
+        std::ranges::for_each(std::views::iota(0, 21), [&](int i) {
+            addValue(static_cast<float>(i) / 20.0f);
+        });
+    }
+
+    bool applyValueMenuItem(juce::StringRef id, int selection, const std::vector<float>& values,
+                            int firstId = 20000) {
+        const int index = selection - firstId;
+        if (index < 0 || index >= static_cast<int>(values.size())) return false;
+        auto* entry = find(id);
+        if (entry == nullptr) return false;
+        entry->clearOverride();
+        entry->parameter.beginChangeGesture();
+        entry->parameter.setValueNotifyingHost(values[static_cast<size_t>(index)]);
+        entry->parameter.endChangeGesture();
+        return true;
+    }
+
     void showMenu(juce::String id, juce::Component& anchor) {
         juce::PopupMenu menu;
         juce::PopupMenu assignments;
-        addMenuItems(assignments, id);
+        addMenuItems(assignments, id, 10000);
         menu.addSubMenu("MIDI CC", assignments);
+
+        juce::PopupMenu valSub;
+        std::vector<float> vals;
+        addValueMenuItems(valSub, id, vals, 20000);
+        menu.addSubMenu("Value", valSub);
+
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
-            [this, paramId = std::move(id), safe = juce::Component::SafePointer<juce::Component>(&anchor)](int selection) {
-                if (safe != nullptr) applyMenuItem(paramId, selection);
+            [this, paramId = std::move(id), values = std::move(vals),
+             safe = juce::Component::SafePointer<juce::Component>(&anchor)](int selection) {
+                if (safe == nullptr) return;
+                if (!applyMenuItem(paramId, selection, 10000))
+                    applyValueMenuItem(paramId, selection, values, 20000);
             });
     }
 
