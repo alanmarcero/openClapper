@@ -935,43 +935,11 @@ TEST_CASE("OpenClapper exposes 3-band EQ, main-page Output, and section/per-part
     editor->setVisible(true);
     checkTargets(*editor, *editor);
 
-    const auto findById = [](auto&& self, juce::Component& parent, const juce::String& id) -> juce::Component* {
-        if (parent.getComponentID() == id) return &parent;
-        for (auto* child : parent.getChildren()) {
-            if (auto* found = self(self, *child, id)) return found;
-        }
-        return nullptr;
-    };
-
-    std::ranges::for_each(std::array<const char*, 5>{
-        "section_lock_Hand spacing", "section_lock_Tuned body", "section_lock_Noise tail",
-        "section_lock_Finish", "section_lock_Output"},
-        [&](const char* id) {
-            auto* button = dynamic_cast<juce::TextButton*>(findById(findById, *editor, id));
-            REQUIRE(button != nullptr);
-            CHECK(button->isVisible());
-        });
-
-    std::ranges::for_each(std::array<const char*, 18>{
-        "lock_pre_bursts", "lock_pre_spread", "lock_tone_level", "lock_tone_q", "lock_impact_punch",
-        "lock_noise_type", "lock_noise_decay", "lock_click_level", "lock_reverb_mix", "lock_reverb_gate",
-        "lock_eq_low_db", "lock_eq_low_freq", "lock_eq_mid_db", "lock_eq_high_db",
-        "lock_stereo_width", "lock_output_gain", "lock_limiter_ceiling", "lock_limiter_enabled"},
-        [&](const char* id) {
-            auto* badge = findById(findById, *editor, id);
-            REQUIRE(badge != nullptr);
-            CHECK(badge->isVisible());
-        });
-
-    auto* finishLockBtn = dynamic_cast<juce::TextButton*>(findById(findById, *editor, "section_lock_Finish"));
-    REQUIRE(finishLockBtn != nullptr);
-    finishLockBtn->onClick();
-    REQUIRE(processor.isSectionLocked({ openclapper::params::kClickLevel, openclapper::params::kReverbMix, openclapper::params::kReverbGate }));
-
     performanceValue(processor, openclapper::params::kClickLevel, 0.91f);
     performanceValue(processor, openclapper::params::kPreSpread, 4.0f);
     performanceValue(processor, openclapper::params::kToneQ, 9.5f);
     performanceValue(processor, openclapper::params::kNoiseDecay, 410.0f);
+    processor.setParamLocked(openclapper::params::kClickLevel, true);
     processor.setParamLocked(openclapper::params::kPreSpread, true);
     processor.setParamLocked(openclapper::params::kToneQ, true);
     processor.selectPreset(3);
@@ -1319,70 +1287,7 @@ TEST_CASE("No two controls overlap on any page and the EQ dials keep their size"
     CHECK(dial->getHeight() >= 44);
 }
 
-TEST_CASE("Every padlock has a spoken name for its control and toggles from the keyboard", "[plugin][gui][locks]") {
-    using openclapper::ui::LockBadge;
-    OpenClapperProcessor processor;
-    std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
-    editor->setVisible(true);
-    std::vector<LockBadge*> badges;
-    const auto collect = [&](auto&& self, juce::Component& parent) -> void {
-        std::ranges::for_each(parent.getChildren(), [&](juce::Component* child) {
-            if (auto* badge = dynamic_cast<LockBadge*>(child)) badges.push_back(badge);
-            self(self, *child);
-        });
-    };
-    collect(collect, *editor);
-    REQUIRE(badges.size() == 98);
-
-    // A padlock in a Control repeats the title of the control's slider, combo box or switch.
-    std::vector<std::string> unnamed;
-    std::ranges::for_each(badges, [&](LockBadge* badge) {
-        if (badge->getTitle().length() <= 5 || !badge->getTitle().startsWith("Lock ")) unnamed.push_back(badge->getComponentID().toStdString());
-        if (dynamic_cast<openclapper::ui::Control*>(badge->getParentComponent()) == nullptr) return;
-        const auto& siblings = badge->getParentComponent()->getChildren();
-        const auto widget = std::ranges::find_if(siblings, [](juce::Component* item) {
-            return dynamic_cast<juce::Slider*>(item) != nullptr || dynamic_cast<juce::ComboBox*>(item) != nullptr
-                || dynamic_cast<juce::TextButton*>(item) != nullptr;
-        });
-        if (widget == siblings.end() || badge->getTitle() != "Lock " + (*widget)->getTitle())
-            unnamed.push_back(badge->getComponentID().toStdString());
-    });
-    CAPTURE(unnamed);
-    CHECK(unnamed.empty());
-
-    const auto badge = [&](const char* id) {
-        const auto found = std::ranges::find_if(badges, [id](LockBadge* item) { return item->getComponentID() == id; });
-        REQUIRE(found != badges.end());
-        return *found;
-    };
-    CHECK(badge("lock_tone_level")->getTitle() == "Lock Body level");
-    CHECK(badge("lock_eq_low_db")->getTitle() == "Lock Low EQ gain");
-    CHECK(badge("lock_eq_low_freq")->getTitle() == "Lock Low EQ frequency");
-    CHECK(badge("lock_amp_enabled")->getTitle() == "Lock One-shot or Hold notes");
-
-    auto* bodyLevel = badge("lock_tone_level");
-    CHECK(bodyLevel->getWantsKeyboardFocus());
-    CHECK(bodyLevel->createAccessibilityHandler()->getRole() == juce::AccessibilityRole::toggleButton);
-    REQUIRE_FALSE(processor.isParamLocked(openclapper::params::kToneLevel));
-    CHECK(bodyLevel->keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)));
-    CHECK(processor.isParamLocked(openclapper::params::kToneLevel));
-    CHECK(bodyLevel->createAccessibilityHandler()->getCurrentState().isChecked());
-    CHECK(bodyLevel->keyPressed(juce::KeyPress(juce::KeyPress::returnKey)));
-    CHECK_FALSE(processor.isParamLocked(openclapper::params::kToneLevel));
-    CHECK_FALSE(bodyLevel->keyPressed(juce::KeyPress('a')));
-
-    const auto now = juce::Time::getCurrentTime();
-    juce::Component& press = *bodyLevel;
-    press.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), { 5.0f, 5.0f },
-        juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier), juce::MouseInputSource::defaultPressure,
-        juce::MouseInputSource::defaultOrientation, juce::MouseInputSource::defaultRotation,
-        juce::MouseInputSource::defaultTiltX, juce::MouseInputSource::defaultTiltY,
-        bodyLevel, bodyLevel, now, { 5.0f, 5.0f }, now, 1, false));
-    CHECK(processor.isParamLocked(openclapper::params::kToneLevel));
-}
-
 TEST_CASE("Every RangedAudioParameter can be locked, persists in state, and survives preset load", "[plugin][locks]") {
-    using openclapper::ui::LockBadge;
     OpenClapperProcessor reference;
     reference.setCurrentProgram(5);
     std::vector<std::pair<juce::String, float>> preset5Values;
@@ -1394,21 +1299,9 @@ TEST_CASE("Every RangedAudioParameter can be locked, persists in state, and surv
     REQUIRE(preset5Values.size() == 83);
 
     OpenClapperProcessor processor;
-    std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
-    REQUIRE(editor != nullptr);
-    std::set<juce::String> badgeIds;
-    const auto collect = [&](auto&& self, juce::Component& parent) -> void {
-        for (auto* child : parent.getChildren()) {
-            if (auto* badge = dynamic_cast<LockBadge*>(child)) badgeIds.insert(badge->getComponentID());
-            self(self, *child);
-        }
-    };
-    collect(collect, *editor);
-
     std::vector<std::pair<juce::String, float>> lockedTargets;
     for (const auto& [id, preset5Norm] : preset5Values) {
         INFO("Parameter ID: " << id.toStdString());
-        CHECK(badgeIds.contains("lock_" + id));
         auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(processor.parameters.getParameter(id));
         REQUIRE(ranged != nullptr);
         const float targetNorm = preset5Norm < 0.5f ? 1.0f : 0.0f;

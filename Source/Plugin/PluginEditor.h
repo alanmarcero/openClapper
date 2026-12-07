@@ -27,8 +27,7 @@ private:
     openclapper::ui::EdmLookAndFeel look_;
     // Holds every control at the design size. resized() scales it to fit the window.
     juce::Component content_;
-    juce::ComboBox presets_;
-    openclapper::ui::LockBadge presetLock_{ processor_.parameters, openclapper::params::kPreset, "Preset" };
+    MidiCcPopupGuard<juce::ComboBox> presets_;
     struct PresetStepButton final : juce::Button {
         PresetStepButton(const juce::String& name, float direction)
             : juce::Button(name), direction_(direction) {}
@@ -48,7 +47,6 @@ private:
     PresetStepButton previous_{ "Previous", 1.0f }, next_{ "Next", -1.0f };
     juce::TextButton audition_{ "Audition A4" };
     MidiCcPopupGuard<juce::TextButton> lock_{ "Lock in" };
-    openclapper::ui::LockBadge lockBadge_{ processor_.parameters, openclapper::params::kLockIn, "Lock in" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lockAttachment_;
     suite::SuiteBar suite_;
     suite::PresetBrowser browser_;

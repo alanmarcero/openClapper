@@ -125,8 +125,6 @@ ControlGroup::ControlGroup(Apvts& state, const char* heading, std::initializer_l
             { params::kEqHighFreq, params::kEqHighDb, "High EQ" }
         }}, [&](const auto& eq) {
             const auto& [freqId, dbId, title] = eq;
-            paramIds_.add(freqId);
-            paramIds_.add(dbId);
             auto knob = std::make_unique<DualEqKnob>(state, freqId, dbId, title);
             addAndMakeVisible(*knob);
             controls_.push_back(std::move(knob));
@@ -137,7 +135,6 @@ ControlGroup::ControlGroup(Apvts& state, const char* heading, std::initializer_l
         addAndMakeVisible(outputCeiling_);
     }
     std::ranges::for_each(specs, [&](const ControlSpec& spec) {
-        paramIds_.add(spec.id);
         std::unique_ptr<juce::Component> control;
         if (juce::String(spec.id) == "amp_enabled") control = std::make_unique<NoteGate>(state);
         if (control == nullptr) control = std::make_unique<Control>(state, spec.id, spec.caption);
@@ -145,16 +142,6 @@ ControlGroup::ControlGroup(Apvts& state, const char* heading, std::initializer_l
         controls_.push_back(std::move(control));
     });
 
-    lockButton_.setComponentID("section_lock_" + heading_);
-    lockButton_.setTitle("Lock " + heading_);
-    lockButton_.setTooltip("Lock or unlock all settings in " + heading_ + " when browsing presets.");
-    lockButton_.setColour(juce::TextButton::buttonOnColourId, theme::violet);
-    lockButton_.setColour(juce::TextButton::textColourOnId, theme::plot);
-    lockButton_.onClick = [this] {
-        static_cast<OpenClapperProcessor&>(state_.processor).toggleSectionLock(paramIds_);
-        refreshLockButton();
-    };
-    addAndMakeVisible(lockButton_);
     if (layer_ >= 0) {
         const auto index = static_cast<size_t>(layer_);
         const juce::String layerName(params::kLayerNames[index]);
@@ -181,7 +168,6 @@ ControlGroup::ControlGroup(Apvts& state, const char* heading, std::initializer_l
 void ControlGroup::timerCallback() { refresh(); }
 
 void ControlGroup::refresh() {
-    refreshLockButton();
     midiCc_.refresh();
     const auto& mapping = static_cast<OpenClapperProcessor&>(state_.processor).midiCc;
     std::ranges::for_each(controls_, [this, &mapping](const std::unique_ptr<juce::Component>& component) {
@@ -207,12 +193,6 @@ void ControlGroup::refresh() {
     repaint();
 }
 
-void ControlGroup::refreshLockButton() {
-    const bool locked = static_cast<OpenClapperProcessor&>(state_.processor).isSectionLocked(paramIds_);
-    lockButton_.setToggleState(locked, juce::dontSendNotification);
-    lockButton_.setButtonText(locked ? "Locked" : "Lock");
-}
-
 int ControlGroup::rows() const { return (static_cast<int>(controls_.size()) + columns_ - 1) / columns_; }
 
 void ControlGroup::paint(juce::Graphics& g) {
@@ -224,7 +204,7 @@ void ControlGroup::paint(juce::Graphics& g) {
     g.setColour(theme::ink);
     g.setFont(juce::FontOptions(stacked_ ? 22.0f : 17.0f, juce::Font::bold));
     if (stacked_) {
-        g.drawText(heading_, 17, 10, getWidth() - 94, 32, juce::Justification::centredLeft);
+        g.drawText(heading_, 17, 10, getWidth() - 34, 32, juce::Justification::centredLeft);
         g.setColour(theme::edge);
         g.drawHorizontalLine(layer_ < 0 ? 49 : 88, 17, static_cast<float>(getWidth() - 17));
         if (outputSection_) g.drawRoundedRectangle(limiterArea_.toFloat(), 6, 1);
@@ -252,12 +232,6 @@ void ControlGroup::paint(juce::Graphics& g) {
 }
 
 void ControlGroup::resized() {
-    if (stacked_) {
-        lockButton_.setBounds(getWidth() - 78, 6, 66, 36);
-    }
-    if (!stacked_) {
-        lockButton_.setBounds(16, std::max(layer_ >= 0 ? 88 : 8, getHeight() - 44), 66, 36);
-    }
     if (layer_ >= 0) {
         const int chipsX = stacked_ ? 17 : 16;
         const int chipsY = stacked_ ? 46 : 30;

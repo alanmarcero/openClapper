@@ -57,7 +57,6 @@ OpenClapperEditor::OpenClapperEditor(OpenClapperProcessor& instrument)
     };
     content_.addAndMakeVisible(presets_);
     midiCc_.bind(presets_, params::kPreset);
-    content_.addAndMakeVisible(presetLock_);
     previous_.setTooltip("Previous preset");
     next_.setTooltip("Next preset");
     audition_.setTooltip("Play the current sound at A4.");
@@ -84,7 +83,6 @@ OpenClapperEditor::OpenClapperEditor(OpenClapperProcessor& instrument)
         content_.addAndMakeVisible(*button);
     content_.addAndMakeVisible(lock_);
     midiCc_.bind(lock_, params::kLockIn);
-    content_.addAndMakeVisible(lockBadge_);
     content_.addAndMakeVisible(hitLight_);
     content_.addAndMakeVisible(meter_);
 
@@ -308,14 +306,10 @@ void OpenClapperEditor::resized() {
     header.removeFromRight(5);
     previous_.setBounds(header.removeFromRight(40).withSizeKeepingCentre(40, 40));
     header.removeFromRight(6);
-    presetLock_.setBounds(header.removeFromRight(24).withSizeKeepingCentre(22, 22));
-    header.removeFromRight(4);
     presets_.setBounds(header);
 
     auto suiteRow = area.removeFromTop(kSuiteHeight);
     lock_.setBounds(suiteRow.removeFromRight(110).reduced(0, 4));
-    suiteRow.removeFromRight(4);
-    lockBadge_.setBounds(suiteRow.removeFromRight(22).withSizeKeepingCentre(18, 18));
     suiteRow.removeFromRight(6);
     suite_.setBounds(suiteRow);
 

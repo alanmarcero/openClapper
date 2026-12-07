@@ -15,6 +15,9 @@ OpenClapperProcessor::OpenClapperProcessor()
         .withOutput("Transient", juce::AudioChannelSet::stereo(), false)
         .withOutput("Pre-clap", juce::AudioChannelSet::stereo(), false)),
       parameters(*this, nullptr, "PARAMETERS", openclapper::params::createParameterLayout()) {
+    midiCc.setLockCallbacks(
+        [this](const juce::String& id) { return isParamLocked(id); },
+        [this](const juce::String& id, bool locked) { setParamLocked(id, locked); });
     undo_.setStateAccess(
         [this] { return captureSoundState(); },
         [this](const juce::ValueTree& tree) { applySoundTree(tree, ApplyKind::undo); });
@@ -281,28 +284,6 @@ void OpenClapperProcessor::setParamLocked(const juce::String& id, bool locked) {
         const juce::ScopedLock guard(lockMutex_);
         if (locked) lockedParams_.insert(id);
         if (!locked) lockedParams_.erase(id);
-    }
-    syncLocksToState();
-}
-
-bool OpenClapperProcessor::isSectionLocked(const juce::StringArray& ids) const {
-    if (ids.isEmpty()) return false;
-    const juce::ScopedLock guard(lockMutex_);
-    return std::ranges::all_of(ids, [&](const juce::String& id) { return lockedParams_.contains(id); });
-}
-
-void OpenClapperProcessor::toggleSectionLock(const juce::StringArray& ids) {
-    if (ids.isEmpty()) return;
-    {
-        const juce::ScopedLock guard(lockMutex_);
-        const bool allLocked = std::ranges::all_of(ids, [&](const juce::String& id) { return lockedParams_.contains(id); });
-        std::ranges::for_each(ids, [&](const juce::String& id) {
-            if (allLocked) {
-                lockedParams_.erase(id);
-                return;
-            }
-            lockedParams_.insert(id);
-        });
     }
     syncLocksToState();
 }

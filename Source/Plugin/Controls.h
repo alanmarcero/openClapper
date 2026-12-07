@@ -10,24 +10,6 @@ namespace openclapper::ui {
 
 using Apvts = juce::AudioProcessorValueTreeState;
 
-/** Small clickable padlock icon for locking/unlocking an individual parameter against preset changes. */
-class LockBadge final : public juce::ToggleButton, private juce::Timer {
-public:
-    // lockedName is the label of the control it locks, as in "Lock Body level".
-    LockBadge(Apvts& state, const juce::String& parameterId, const juce::String& lockedName);
-    ~LockBadge() override;
-    bool keyPressed(const juce::KeyPress& key) override;
-
-protected:
-    void paintButton(juce::Graphics& g, bool highlighted, bool down) override;
-    void clicked() override;
-
-private:
-    void timerCallback() override;
-    Apvts& state_;
-    juce::String id_;
-};
-
 class Control : public juce::Component {
 public:
     Control(Apvts&, const char* id, const char* caption);
@@ -38,12 +20,11 @@ public:
 private:
     juce::Label label_;
     std::unique_ptr<juce::Slider> slider_;
-    std::unique_ptr<juce::ComboBox> choice_;
+    std::unique_ptr<MidiCcPopupGuard<juce::ComboBox>> choice_;
     std::unique_ptr<MidiCcPopupGuard<juce::TextButton>> toggle_;
     std::unique_ptr<Apvts::SliderAttachment> sliderAttachment_;
     std::unique_ptr<Apvts::ComboBoxAttachment> choiceAttachment_;
     std::unique_ptr<Apvts::ButtonAttachment> toggleAttachment_;
-    std::unique_ptr<LockBadge> lock_;
     MidiCcControlBindings midiCc_;
 };
 
@@ -55,7 +36,6 @@ public:
 private:
     MidiCcPopupGuard<juce::TextButton> oneShot_{ "One-shot" }, held_{ "Hold notes" };
     juce::ParameterAttachment attachment_;
-    LockBadge lock_;
     MidiCcMapping& mapping_;
     MidiCcControlBindings midiCc_;
 };
@@ -99,8 +79,6 @@ private:
     GainSlider dbSlider_;
     std::unique_ptr<Apvts::SliderAttachment> dbAttachment_;
     std::unique_ptr<juce::ParameterAttachment> freqAttachment_;
-    LockBadge dbLock_;
-    LockBadge freqLock_;
     float freqHz_ = 1000.0f;
     float dragStartNorm_ = 0.5f;
     float dragStartY_ = 0.0f;

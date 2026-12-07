@@ -22,58 +22,9 @@ public:
 };
 } // namespace
 
-LockBadge::LockBadge(Apvts& state, const juce::String& parameterId, const juce::String& lockedName)
-    : state_(state), id_(parameterId) {
-    setComponentID("lock_" + id_);
-    setTitle("Lock " + lockedName);
-    setDescription(state_.getParameter(id_)->getName(80));
-    setMouseCursor(juce::MouseCursor::PointingHandCursor);
-    setTooltip("Lock or unlock this setting for factory presets.");
-    setTriggeredOnMouseDown(true);
-    timerCallback();
-    startTimerHz(10);
-}
-
-LockBadge::~LockBadge() { stopTimer(); }
-
-void LockBadge::timerCallback() {
-    setToggleState(static_cast<OpenClapperProcessor&>(state_.processor).isParamLocked(id_), juce::dontSendNotification);
-}
-
-void LockBadge::clicked() {
-    static_cast<OpenClapperProcessor&>(state_.processor).setParamLocked(id_, getToggleState());
-}
-
-// JUCE buttons answer only Return, and only on the next message loop pass.
-bool LockBadge::keyPressed(const juce::KeyPress& key) {
-    if (!key.isKeyCode(juce::KeyPress::spaceKey) && !key.isKeyCode(juce::KeyPress::returnKey)) return false;
-    setToggleState(!getToggleState(), juce::sendNotification);
-    return true;
-}
-
-void LockBadge::paintButton(juce::Graphics& g, bool highlighted, bool) {
-    const bool locked = getToggleState();
-    const auto cx = static_cast<float>(getWidth()) * 0.5f;
-    const auto cy = static_cast<float>(getHeight()) * 0.5f;
-    const auto colour = locked ? theme::violet : theme::secondary;
-    g.setColour(colour.withAlpha(locked || highlighted ? 1.0f : 0.6f));
-    juce::Path shackle;
-    shackle.startNewSubPath(cx - 3.5f, cy - 1.0f);
-    shackle.lineTo(cx - 3.5f, cy - 4.0f);
-    shackle.cubicTo(cx - 3.5f, cy - 8.5f, cx + 3.5f, cy - 8.5f, cx + 3.5f, cy - 4.0f);
-    if (locked) shackle.lineTo(cx + 3.5f, cy - 1.0f);
-    g.strokePath(shackle, juce::PathStrokeType(1.5f));
-    g.drawRoundedRectangle(cx - 5.5f, cy - 1.5f, 11.0f, 8.5f, 1.8f, 1.5f);
-    if (!hasKeyboardFocus(false)) return;
-    g.setColour(theme::violet);
-    g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 4.0f, 1.0f);
-}
-
 Control::Control(Apvts& state, const char* id, const char* caption)
-    : lock_(std::make_unique<LockBadge>(state, id, caption)),
-      midiCc_(state, static_cast<OpenClapperProcessor&>(state.processor).midiCc) {
+    : midiCc_(state, static_cast<OpenClapperProcessor&>(state.processor).midiCc) {
     setComponentID(id);
-    addAndMakeVisible(*lock_);
     auto* parameter = state.getParameter(id);
     jassert(parameter != nullptr);
     if (dynamic_cast<juce::AudioParameterBool*>(parameter) != nullptr) {
@@ -104,7 +55,7 @@ Control::Control(Apvts& state, const char* id, const char* caption)
     addAndMakeVisible(label_);
     midiCc_.bind(label_, id);
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*>(parameter)) {
-        choice_ = std::make_unique<juce::ComboBox>();
+        choice_ = std::make_unique<MidiCcPopupGuard<juce::ComboBox>>();
         choice_->setName(parameter->getName(80));
         choice_->setTitle(caption);
         choice_->setTooltip(parameter->getName(80));
@@ -147,16 +98,10 @@ void Control::setInactiveReason(const juce::String& reason) {
 void Control::resized() {
     auto area = getLocalBounds().reduced(4, 1);
     if (toggleAttachment_) {
-        const int toggleWidth = juce::jmin(144, juce::jmax(0, area.getWidth() - 26));
-        const int pairWidth = toggleWidth + 4 + 22;
-        auto pair = area.withSizeKeepingCentre(pairWidth, juce::jmin(36, area.getHeight()));
-        toggle_->setBounds(pair.removeFromLeft(toggleWidth));
-        pair.removeFromLeft(4);
-        lock_->setBounds(pair.withSizeKeepingCentre(22, 22));
+        const int toggleWidth = juce::jmin(144, area.getWidth());
+        toggle_->setBounds(area.withSizeKeepingCentre(toggleWidth, juce::jmin(36, area.getHeight())));
         return;
     }
-    lock_->setBounds(area.removeFromRight(24).withSizeKeepingCentre(22, 22));
-    area.removeFromRight(10);
     const int contentHeight = choiceAttachment_ ? 54 : 44;
     area = area.withSizeKeepingCentre(area.getWidth(), juce::jmin(contentHeight, area.getHeight()));
     // A short row keeps the menu at least 36 px by giving the label the leftover.
@@ -164,7 +109,6 @@ void Control::resized() {
         ? 18
         : std::max(12, area.getHeight() - 36);
     label_.setBounds(area.removeFromTop(labelHeight));
-    lock_->setBounds(lock_->getBounds().withY(area.getCentreY() - 11));
     if (choiceAttachment_) {
         choice_->setBounds(area);
         return;
@@ -177,7 +121,6 @@ NoteGate::NoteGate(Apvts& state)
         oneShot_.setToggleState(value < 0.5f, juce::dontSendNotification);
         held_.setToggleState(value >= 0.5f, juce::dontSendNotification);
       }),
-      lock_(state, "amp_enabled", "One-shot or Hold notes"),
       mapping_(static_cast<OpenClapperProcessor&>(state.processor).midiCc),
       midiCc_(state, mapping_) {
     setComponentID("amp_enabled");
@@ -195,7 +138,6 @@ NoteGate::NoteGate(Apvts& state)
     };
     addAndMakeVisible(oneShot_);
     addAndMakeVisible(held_);
-    addAndMakeVisible(lock_);
     attachment_.sendInitialUpdate();
     midiCc_.bind(oneShot_, "amp_enabled");
     midiCc_.bind(held_, "amp_enabled");
@@ -209,8 +151,6 @@ void NoteGate::refreshMidiCc() {
 
 void NoteGate::resized() {
     auto bounds = getLocalBounds().reduced(4, 0);
-    lock_.setBounds(bounds.removeFromRight(24).withSizeKeepingCentre(22, 22));
-    bounds.removeFromRight(2);
     bounds = bounds.withSizeKeepingCentre(bounds.getWidth(), 36);
     oneShot_.setBounds(bounds.removeFromLeft(bounds.getWidth() / 2).withTrimmedRight(2));
     held_.setBounds(bounds.withTrimmedLeft(2));
@@ -224,8 +164,7 @@ bool DualEqKnob::GainSlider::hitTest(int x, int y) {
 
 DualEqKnob::DualEqKnob(Apvts& state, const juce::String& freqId, const juce::String& dbId,
                        const juce::String& title)
-    : state_(state), freqId_(freqId), dbId_(dbId), dbLock_(state, dbId, title + " gain"),
-      freqLock_(state, freqId, title + " frequency"),
+    : state_(state), freqId_(freqId), dbId_(dbId),
       midiCc_(state, static_cast<OpenClapperProcessor&>(state.processor).midiCc) {
     setComponentID(dbId);
     midiCc_.bind(dbSlider_, dbId);
@@ -298,8 +237,6 @@ DualEqKnob::DualEqKnob(Apvts& state, const juce::String& freqId, const juce::Str
         });
         freqAttachment_->sendInitialUpdate();
     }
-    addAndMakeVisible(dbLock_);
-    addAndMakeVisible(freqLock_);
     updateDbReadout();
     updateFreqReadout();
 }
@@ -399,13 +336,6 @@ void DualEqKnob::paint(juce::Graphics& g) {
     g.fillRoundedRectangle(freqPill, 4.0f);
     g.setColour(ringColour.withAlpha(hoveringFreq_ || draggingFreq_ ? 0.9f : 0.45f));
     g.drawRoundedRectangle(freqPill.reduced(0.5f), 4.0f, 1.0f);
-
-    g.setColour(theme::secondary);
-    g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
-    g.drawText("dB", dbLock_.getBounds().withSizeKeepingCentre(30, 15).withY(dbLock_.getBottom() + 1),
-               juce::Justification::centred);
-    g.drawText("Note", freqLock_.getBounds().withSizeKeepingCentre(36, 15).withY(freqLock_.getBottom() + 1),
-               juce::Justification::centred);
 }
 
 void DualEqKnob::resized() {
@@ -416,10 +346,6 @@ void DualEqKnob::resized() {
     dbSlider_.setBounds(juce::Rectangle<float>(innerSize, innerSize).withCentre(dial.getCentre()).toNearestInt());
     dbReadout_.setBounds(dbPillBounds());
     freqReadout_.setBounds(freqPillBounds());
-    const int locksLeft = juce::roundToInt(dial.getRight()) + 8;
-    const int lockY = freqPillBounds().getBottom() + 4;
-    dbLock_.setBounds(locksLeft, lockY, 22, 18);
-    freqLock_.setBounds(locksLeft + 30, lockY, 22, 18);
 }
 
 void DualEqKnob::mouseMove(const juce::MouseEvent& event) {
@@ -454,7 +380,7 @@ void DualEqKnob::refreshMidiCc(const MidiCcMapping& mapping) {
 }
 
 void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
-    if (event.mods.isPopupMenu()) {
+    if (event.mods.isPopupMenu() || event.mods.isAltDown()) {
         if (event.eventComponent != &freqReadout_ || freqAttachment_ == nullptr) {
             auto& mapping = static_cast<OpenClapperProcessor&>(state_.processor).midiCc;
             mapping.showMenu(hitsOuterRing(event.position) ? freqId_ : dbId_, *this);
@@ -465,7 +391,12 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
         const auto [minMidi, maxMidi] = params::eqBandMidiLimits(freqId_);
         const int current = suite::eq::nearestMidi(freqHz_, minMidi, maxMidi);
         auto menu = suite::eq::noteMenu(minMidi, maxMidi, current, 1);
-        auto& mapping = static_cast<OpenClapperProcessor&>(state_.processor).midiCc;
+        auto& processor = static_cast<OpenClapperProcessor&>(state_.processor);
+        auto& mapping = processor.midiCc;
+        const bool locked = processor.isParamLocked(freqId_);
+        menu.addSeparator();
+        constexpr int lockItemId = 100000;
+        menu.addItem(lockItemId, "Lock Param", true, locked);
         juce::PopupMenu midiCc;
         mapping.addMenuItems(midiCc, freqId_);
         menu.addSubMenu("MIDI CC", midiCc);
@@ -477,7 +408,12 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
             [safe = juce::Component::SafePointer<DualEqKnob>(this), minMidi, maxMidi,
              values = std::move(valueItems)](int itemId) {
                 if (safe == nullptr) return;
-                auto& midiMapping = static_cast<OpenClapperProcessor&>(safe->state_.processor).midiCc;
+                auto& owner = static_cast<OpenClapperProcessor&>(safe->state_.processor);
+                if (itemId == lockItemId) {
+                    owner.setParamLocked(safe->freqId_, !owner.isParamLocked(safe->freqId_));
+                    return;
+                }
+                auto& midiMapping = owner.midiCc;
                 if (midiMapping.applyMenuItem(safe->freqId_, itemId)
                     || midiMapping.applyValueMenuItem(safe->freqId_, itemId, values))
                     return;
@@ -485,7 +421,7 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
                 if (!midi || safe->freqAttachment_ == nullptr) return;
                 const float hz = suite::eq::noteToHz(*midi);
                 safe->freqHz_ = hz;
-                static_cast<OpenClapperProcessor&>(safe->state_.processor).midiCc.clearOverrideFor(safe->freqId_);
+                owner.midiCc.clearOverrideFor(safe->freqId_);
                 safe->freqAttachment_->setValueAsCompleteGesture(hz);
                 safe->updateFreqReadout();
                 safe->repaint();
@@ -521,7 +457,7 @@ void DualEqKnob::mouseUp(const juce::MouseEvent&) {
 }
 
 void DualEqKnob::mouseDoubleClick(const juce::MouseEvent& event) {
-    if (event.mods.isPopupMenu()) return;
+    if (event.mods.isPopupMenu() || event.mods.isAltDown()) return;
     if (!hitsOuterRing(event.position) || freqAttachment_ == nullptr) return;
     auto* param = state_.getParameter(freqId_);
     if (param == nullptr) return;

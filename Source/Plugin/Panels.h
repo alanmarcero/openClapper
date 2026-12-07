@@ -32,7 +32,6 @@ public:
     void refresh();
 private:
     void timerCallback() override;
-    void refreshLockButton();
     MidiCcControlBindings midiCc_;
     Apvts& state_;
     juce::String heading_;
@@ -44,8 +43,6 @@ private:
     // The Output card frames the limiter and shows where limited peaks land after Output gain.
     juce::Rectangle<int> limiterArea_;
     juce::Label outputCeiling_;
-    juce::StringArray paramIds_;
-    juce::TextButton lockButton_;
     std::array<MidiCcPopupGuard<juce::TextButton>, 2> chips_;
     std::array<std::unique_ptr<Apvts::ButtonAttachment>, 2> chipAttachments_;
     std::vector<std::unique_ptr<juce::Component>> controls_;

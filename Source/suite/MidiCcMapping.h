@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -217,8 +218,18 @@ public:
         return true;
     }
 
+    void setLockCallbacks(std::function<bool(const juce::String&)> isLocked,
+                          std::function<void(const juce::String&, bool)> setLocked) {
+        isLocked_ = std::move(isLocked);
+        setLocked_ = std::move(setLocked);
+    }
+
     void showMenu(juce::String id, juce::Component& anchor) {
         juce::PopupMenu menu;
+        const bool canLock = static_cast<bool>(isLocked_) && static_cast<bool>(setLocked_);
+        const bool locked = canLock && isLocked_(id);
+        if (canLock)
+            menu.addItem(1, "Lock Param", true, locked);
         juce::PopupMenu assignments;
         addMenuItems(assignments, id, 10000);
         menu.addSubMenu("MIDI CC", assignments);
@@ -229,9 +240,13 @@ public:
         menu.addSubMenu("Value", valSub);
 
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
-            [this, paramId = std::move(id), values = std::move(vals),
+            [this, paramId = std::move(id), values = std::move(vals), canLock, locked,
              safe = juce::Component::SafePointer<juce::Component>(&anchor)](int selection) {
-                if (safe == nullptr) return;
+                if (safe == nullptr || selection <= 0) return;
+                if (canLock && selection == 1) {
+                    setLocked_(paramId, !locked);
+                    return;
+                }
                 if (!applyMenuItem(paramId, selection, 10000))
                     applyValueMenuItem(paramId, selection, values, 20000);
             });
@@ -300,4 +315,6 @@ private:
     std::vector<std::unique_ptr<Entry>> entries_;
     std::map<juce::String, Entry*, std::less<>> byId_;
     std::unordered_map<const std::atomic<float>*, Entry*> byRaw_;
+    std::function<bool(const juce::String&)> isLocked_;
+    std::function<void(const juce::String&, bool)> setLocked_;
 };

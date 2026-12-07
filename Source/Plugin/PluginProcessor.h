@@ -48,8 +48,6 @@ public:
 
     [[nodiscard]] bool isParamLocked(const juce::String& id) const;
     void setParamLocked(const juce::String& id, bool locked);
-    [[nodiscard]] bool isSectionLocked(const juce::StringArray& ids) const;
-    void toggleSectionLock(const juce::StringArray& ids);
     [[nodiscard]] juce::StringArray lockedParameterIds() const;
 
     void undo() { undo_.undo(); }

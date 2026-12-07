@@ -544,10 +544,9 @@ TEST_CASE("Every slider, combo box and button has a screen reader title", "[plug
     collect(collect, *editor);
     CAPTURE(untitled);
     CHECK(untitled.empty());
-    CHECK(titles.size() > 150);
+    CHECK(titles.size() > 50);
     CHECK(std::ranges::count(titles, juce::String("Copy A to B")) == 1);
     CHECK(std::ranges::count(titles, juce::String("Slot B")) == 1);
     CHECK(std::ranges::count(titles, juce::String("Mute Noise")) == 2);
-    CHECK(std::ranges::count(titles, juce::String("Lock Hand spacing")) == 1);
     CHECK(std::ranges::count(titles, juce::String("Room gate")) == 1);
 }
