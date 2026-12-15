@@ -431,6 +431,21 @@ void BrickwallLimiter::process(float& left, float& right, const LimiterSettings&
     right = std::clamp(delayedR * smoothGain, -ceiling, ceiling);
 }
 
+void BrickwallLimiter::processZeroLatency(float& left, float& right, const LimiterSettings& settings) noexcept {
+    if (!settings.enabled) {
+        appliedGain_ = 1.0f;
+        return;
+    }
+    const float ceiling = dbToLin(settings.ceilingDb);
+    const float peak = std::max(std::abs(left), std::abs(right));
+    const float desiredGain = (peak > ceiling && peak > 1.0e-6f) ? (ceiling / peak) : 1.0f;
+    const float releaseCoeff = std::exp(-1.0f / (std::max(1.0f, settings.releaseMs) * 0.001f * static_cast<float>(sampleRate_)));
+    envGain_ = desiredGain < envGain_ ? desiredGain : (desiredGain + releaseCoeff * (envGain_ - desiredGain));
+    appliedGain_ = envGain_;
+    left = std::clamp(left * envGain_, -ceiling, ceiling);
+    right = std::clamp(right * envGain_, -ceiling, ceiling);
+}
+
 // ============================================================================
 // Host-Synced Reverse Clap Swell Helper
 // ============================================================================

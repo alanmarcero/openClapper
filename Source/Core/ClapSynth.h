@@ -75,6 +75,7 @@ struct ClapSynthSettings {
     float clickFreqHz = 4500.0f;  // 1000..12000 Hz
     float clickDecayMs = 0.8f;    // 0.2..20 ms transient time constant
     float keyTracking = 1.0f;         // 0 = root pitch, 1 = follow the MIDI note
+    float pitchBendSemitones = 0.0f;  // Live MIDI pitch wheel offset in semitones
 
     bool operator==(const ClapSynthSettings&) const noexcept = default;
 };

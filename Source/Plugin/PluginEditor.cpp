@@ -93,6 +93,9 @@ OpenClapperEditor::OpenClapperEditor(OpenClapperProcessor& instrument)
     suite_.onCopyAToB = [this] { processor_.copyAbAToB(); refreshChrome(); };
     suite_.onCopyBToA = [this] { processor_.copyAbBToA(); refreshChrome(); };
     suite_.onPresets = [this] { showPresetBrowser(); };
+    suite_.onPanic = [this] { processor_.triggerPanic(); };
+    suite_.onLibrary = [this] { togglePatchLibrary(); };
+    suite_.onSettings = [this] { toggleExtendedSettings(); };
     suite_.onDragWav = [this] {
         auto stem = suite::UserPresetStore::sanitise(processor_.presetName());
         stem = stem.replaceCharacters("\\/:*?\"<>|", "_________");
@@ -134,8 +137,21 @@ OpenClapperEditor::OpenClapperEditor(OpenClapperProcessor& instrument)
         content_.addAndMakeVisible(tabs_[i]);
     }
     content_.addAndMakeVisible(waveform_);
+    suite::ToolbarTheme barTheme;
+    barTheme.bg = theme::surface;
+    barTheme.surface = theme::paper;
+    barTheme.border = theme::edge;
+    barTheme.ink = theme::ink;
+    barTheme.muted = theme::secondary;
+    barTheme.accent = theme::violet;
+    barTheme.ok = theme::violet;
+    barTheme.warn = theme::apricot;
+    hoverInfoBar_.setTheme(barTheme);
+    hoverInfoBar_.setComponentID("hoverInfoBar");
+    hoverInfoBar_.setVisible(processor_.extendedSettings().hoverBarEnabled);
+    content_.addAndMakeVisible(hoverInfoBar_);
     setLookAndFeel(&look_);
-    setWantsKeyboardFocus(true);
+    setWantsKeyboardFocus(processor_.extendedSettings().qwertyCaptureEnabled);
     // Older sessions saved free-aspect sizes. The smaller ratio keeps the whole editor on screen.
     const float savedScale = std::min(static_cast<float>(processor_.editorWidth()) / kDesignWidth,
                                       static_cast<float>(processor_.editorHeight()) / kDesignHeight);
@@ -178,6 +194,8 @@ void OpenClapperEditor::setBrowserVisible(bool visible) {
 }
 
 void OpenClapperEditor::showPresetBrowser() {
+    if (patchBrowser_ != nullptr) patchBrowser_->setVisible(false);
+    if (settingsDialog_ != nullptr) settingsDialog_->setVisible(false);
     const bool opening = !browser_.isVisible();
     if (opening) {
         browser_.reload();
@@ -206,9 +224,15 @@ void OpenClapperEditor::setPage(int index) {
 }
 
 bool OpenClapperEditor::keyPressed(const juce::KeyPress& key) {
-    if (key == juce::KeyPress::escapeKey && browser_.isVisible()) {
-        setBrowserVisible(false);
-        return true;
+    if (key == juce::KeyPress::escapeKey) {
+        bool closed = false;
+        if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) { patchBrowser_->setVisible(false); closed = true; }
+        if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) { settingsDialog_->setVisible(false); closed = true; }
+        if (browser_.isVisible()) { setBrowserVisible(false); closed = true; }
+        if (closed) {
+            resized();
+            return true;
+        }
     }
     const auto mods = key.getModifiers();
     const auto code = key.getKeyCode();
@@ -221,8 +245,156 @@ bool OpenClapperEditor::keyPressed(const juce::KeyPress& key) {
     return false;
 }
 
+bool OpenClapperEditor::isInterestedInFileDrag(const juce::StringArray& files) {
+    for (const auto& path : files) {
+        const auto ext = juce::File(path).getFileExtension().toLowerCase();
+        if (ext == ".xml" || ext == ".oclpreset" || ext == ".fxp" || ext == ".zip") return true;
+    }
+    return false;
+}
+
+void OpenClapperEditor::filesDropped(const juce::StringArray& files, int, int) {
+    for (const auto& path : files) {
+        if (processor_.importPatchFile(juce::File(path))) {
+            refreshChrome();
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+        }
+    }
+}
+
+void OpenClapperEditor::updateHoverInfo() {
+    if (!hoverInfoBar_.isVisible()) return;
+    auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+    if (under == nullptr || !isParentOf(under)) {
+        hoverInfoBar_.clearInfo();
+        return;
+    }
+    for (auto* c = under; c != nullptr && c != this; c = c->getParentComponent()) {
+        const auto id = c->getComponentID();
+        if (auto* param = processor_.parameters.getParameter(id)) {
+            const float val = processor_.midiCc.valueFor(id);
+            const auto formatted = param->getText(param->convertTo0to1(val), 48);
+            const int cc = processor_.midiCc.assignment(id);
+            const bool locked = processor_.isParamLocked(id);
+            juce::String tip;
+            if (auto* tc = dynamic_cast<juce::SettableTooltipClient*>(c)) tip = tc->getTooltip();
+            hoverInfoBar_.setInfo(param->getName(64), formatted, cc, locked, false, tip);
+            return;
+        }
+        if (auto* tc = dynamic_cast<juce::SettableTooltipClient*>(c); tc != nullptr && tc->getTooltip().isNotEmpty()) {
+            const auto title = c->getTitle().isNotEmpty() ? c->getTitle() : c->getName();
+            hoverInfoBar_.setInfo(title, {}, -1, false, false, tc->getTooltip());
+            return;
+        }
+    }
+    hoverInfoBar_.clearInfo();
+}
+
+void OpenClapperEditor::togglePatchLibrary() {
+    setBrowserVisible(false);
+    if (settingsDialog_ != nullptr) settingsDialog_->setVisible(false);
+    if (patchBrowser_ == nullptr) {
+        suite::PatchBrowserComponent::Callbacks cb;
+        cb.onLoadPatch = [this](const suite::PatchRecord& rec) {
+            processor_.loadPatchRecord(rec);
+            refreshChrome();
+        };
+        cb.onAutoAudition = [this] { processor_.triggerAudition(); };
+        cb.onSavePatch = [this](const juce::String& name, const juce::String& bankId) {
+            processor_.saveCurrentPatchToUserBank(name, bankId);
+            refreshChrome();
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+        };
+        cb.onSavePatchAs = cb.onSavePatch;
+        cb.onRevertPatch = [this] { processor_.revertToSavedPatch(); refreshChrome(); };
+        cb.onInitPatch = [this] { processor_.initDefaultPatch(); refreshChrome(); };
+        cb.onMutatePatch = [this](float amt) { processor_.mutateCurrentPatch(amt); refreshChrome(); };
+        cb.onCopyPatch = [this] { processor_.copyPatchToClipboard(); };
+        cb.onPastePatch = [this] { processor_.pastePatchFromClipboard(); refreshChrome(); };
+        cb.onImportFiles = [this] {
+            fileChooser_ = std::make_unique<juce::FileChooser>("Import openClapper Presets / Pack", juce::File(), "*.xml;*.oclpreset;*.fxp;*.zip");
+            fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                      | juce::FileBrowserComponent::canSelectMultipleItems,
+                [this](const juce::FileChooser& fc) {
+                    for (const auto& f : fc.getResults()) processor_.importPatchFile(f);
+                    refreshChrome();
+                    if (patchBrowser_ != nullptr) patchBrowser_->reload();
+                });
+        };
+        cb.onExportZip = [this] {
+            fileChooser_ = std::make_unique<juce::FileChooser>("Export openClapper Patch Pack (.zip)", juce::File(), "*.zip");
+            fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                [this](const juce::FileChooser& fc) {
+                    const auto dest = fc.getResult();
+                    if (dest != juce::File()) processor_.exportPatchPackZip(dest);
+                });
+        };
+        cb.onCreateUserBank = [this](const juce::String& n) {
+            processor_.createUserPatchBank(n);
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+        };
+        cb.onRenameUserBank = [this](const juce::String& id, const juce::String& n) {
+            processor_.renameUserPatchBank(id, n);
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+        };
+        cb.onDuplicateUserBank = [this](const juce::String& id) {
+            processor_.duplicateUserPatchBank(id);
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+        };
+        cb.onDeleteUserBank = [this](const juce::String& id) {
+            processor_.deleteUserPatchBank(id);
+            if (patchBrowser_ != nullptr) patchBrowser_->reload();
+        };
+        cb.onClose = [this] { resized(); };
+        patchBrowser_ = std::make_unique<suite::PatchBrowserComponent>(processor_.patchManager(), std::move(cb));
+        patchBrowser_->setComponentID("patchLibraryOverlay");
+        content_.addChildComponent(*patchBrowser_);
+    }
+    const bool show = !patchBrowser_->isVisible();
+    if (show) {
+        processor_.refreshPatchBanks();
+        patchBrowser_->reload();
+    }
+    patchBrowser_->setVisible(show);
+    if (show) patchBrowser_->toFront(true);
+    resized();
+}
+
+void OpenClapperEditor::toggleExtendedSettings() {
+    setBrowserVisible(false);
+    if (patchBrowser_ != nullptr) patchBrowser_->setVisible(false);
+    if (settingsDialog_ == nullptr) {
+        suite::HardwareRomInfo hw;
+        hw.isHardwareEmulator = false;
+        suite::ExtendedSettingsDialog::Callbacks cb;
+        cb.onSettingsChanged = [this](const suite::ExtendedSettings& s) {
+            processor_.applyExtendedSettings(s);
+            setWantsKeyboardFocus(s.qwertyCaptureEnabled);
+            hoverInfoBar_.setVisible(s.hoverBarEnabled);
+            resized();
+        };
+        cb.onSaveCcProfile = [this](const juce::File& f) { processor_.midiCc.saveProfile(f); };
+        cb.onLoadCcProfile = [this](const juce::File& f) { processor_.midiCc.loadProfile(f); };
+        cb.onSaveDefaults = [this] {
+            processor_.extendedSettings().saveDefaults("openClapper");
+        };
+        cb.onClose = [this] { resized(); };
+        settingsDialog_ = std::make_unique<suite::ExtendedSettingsDialog>(
+            processor_.extendedSettings(), &processor_.midiCc, &processor_.mtsClient(), hw, std::move(cb), "openClapper");
+        settingsDialog_->setComponentID("extendedSettingsOverlay");
+        content_.addChildComponent(*settingsDialog_);
+    }
+    const bool show = !settingsDialog_->isVisible();
+    settingsDialog_->setVisible(show);
+    if (show) settingsDialog_->toFront(true);
+    resized();
+}
+
 void OpenClapperEditor::timerCallback() {
+    processor_.syncLatencyIfNeeded();
+    processor_.servicePendingMidiProgram();
     midiCc_.refresh();
+    updateHoverInfo();
     // setText repaints the box whenever no menu item matches, which is every edited name.
     const auto name = processor_.presetDisplayName();
     if (presets_.getText() != name) presets_.setText(name, juce::dontSendNotification);
@@ -320,7 +492,12 @@ void OpenClapperEditor::resized() {
         nav.removeFromLeft(6);
     }
     meter_.setBounds(nav.getX() + 24, nav.getY(), 380, nav.getHeight());
-    area.removeFromBottom(14);
+    if (hoverInfoBar_.isVisible()) {
+        hoverInfoBar_.setBounds(area.removeFromBottom(suite::HoverInfoBar::kBarHeight));
+        area.removeFromBottom(4);
+    } else {
+        area.removeFromBottom(14);
+    }
     if (page_ == 0) {
         waveform_.setBounds(area.removeFromTop(165));
         area.removeFromTop(8);
@@ -332,5 +509,15 @@ void OpenClapperEditor::resized() {
         const int top = kHeaderHeight + kSuiteHeight + 8;
         browser_.setBounds(kDesignWidth - 450, top, 420, juce::jmin(440, kDesignHeight - top - 16));
         browser_.toFront(false);
+    }
+    if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) {
+        const int top = kHeaderHeight + kSuiteHeight + 4;
+        patchBrowser_->setBounds(20, top, kDesignWidth - 40, kDesignHeight - top - 24);
+        patchBrowser_->toFront(false);
+    }
+    if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) {
+        const int top = kHeaderHeight + kSuiteHeight + 4;
+        settingsDialog_->setBounds(28, top, kDesignWidth - 56, kDesignHeight - top - 24);
+        settingsDialog_->toFront(false);
     }
 }

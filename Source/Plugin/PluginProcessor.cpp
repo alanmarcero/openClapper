@@ -30,7 +30,21 @@ OpenClapperProcessor::OpenClapperProcessor()
     undo_.resume();
     undo_.clear();
     ab_.setBoth(captureSoundState());
-    setLatencySamples(openclapper::core::ClapEngine::kLatencySamples);
+    (void)suite::StandaloneAudioBridge::instance();
+    extendedSettings_.qwertyCaptureEnabled = (wrapperType == wrapperType_Standalone);
+    if (wrapperType != wrapperType_Undefined)
+        extendedSettings_.loadDefaults("openClapper");
+    rtSettings_.publish(extendedSettings_.rt);
+    userBanksRoot_ = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                         .getChildFile("Alan Marcero")
+                         .getChildFile("openClapper")
+                         .getChildFile("UserBanks");
+    patchManager_ = suite::PatchBankManager("openClapper");
+    if (wrapperType != wrapperType_Undefined)
+        patchManager_.loadDatabase();
+    refreshPatchBanks();
+    lastLoadedState_ = captureSoundState();
+    syncLatencyIfNeeded();
     lastSession_.initialize();
     if (juce::MessageManager::getInstanceWithoutCreating() != nullptr) startTimerHz(30);
 }
@@ -43,6 +57,8 @@ OpenClapperProcessor::~OpenClapperProcessor() {
 }
 
 void OpenClapperProcessor::timerCallback() {
+    syncLatencyIfNeeded();
+    servicePendingMidiProgram();
     const auto preset = midiCc.overrideFor(openclapper::params::kPreset);
     const int index = preset ? static_cast<int>(*preset) : -1;
     if (index >= 0 && index != lastMidiPreset_ && index != getCurrentProgram())
@@ -80,7 +96,33 @@ void OpenClapperProcessor::parameterValueChanged(int index, float newValue) {
 
 void OpenClapperProcessor::prepareToPlay(double sampleRate, int) {
     engine_.prepare(sampleRate);
-    setLatencySamples(openclapper::core::ClapEngine::kLatencySamples);
+    syncLatencyIfNeeded();
+}
+
+void OpenClapperProcessor::triggerPanic() noexcept {
+    panicPending_.store(true, std::memory_order_release);
+    midiCc.clearPerformance();
+}
+
+void OpenClapperProcessor::syncLatencyIfNeeded() {
+    const int target = extendedSettings_.rt.zeroLatencyMode ? 0 : openclapper::core::ClapEngine::kLatencySamples;
+    if (target != reportedLatencySamples_ || getLatencySamples() != target) {
+        reportedLatencySamples_ = target;
+        setLatencySamples(target);
+    }
+}
+
+void OpenClapperProcessor::servicePendingMidiProgram() {
+    const int target = pendingMidiProgram_.exchange(-1, std::memory_order_acq_rel);
+    if (target >= 0 && target < getNumPrograms())
+        setCurrentProgram(target);
+}
+
+void OpenClapperProcessor::applyExtendedSettings(const suite::ExtendedSettings& next) {
+    extendedSettings_ = next;
+    rtSettings_.publish(extendedSettings_.rt);
+    syncLatencyIfNeeded();
+    lastSession_.markDirty();
 }
 
 double OpenClapperProcessor::getTailLengthSeconds() const {
@@ -171,10 +213,27 @@ void OpenClapperProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         }
     }
 
+    const auto rt = rtSettings_.read();
+    if (panicPending_.exchange(false, std::memory_order_acq_rel)) {
+        engine_.panic();
+        pitchBendSemis_ = 0.0f;
+        freezePlayhead_.store(-1.0);
+    }
+
     auto settings = openclapper::params::readSettings(parameters, &midiCc);
+    settings.zeroLatency = rt.zeroLatencyMode;
+    settings.synth.pitchBendSemitones = pitchBendSemis_;
     if (!std::isfinite(transport.bpm) || transport.bpm <= 0.0) transport.bpm = 138.0;
     displayBpm.store(static_cast<float>(transport.bpm), std::memory_order_relaxed);
-    if (playFrozen(buffer, midi, transport)) return;
+    if (playFrozen(buffer, midi, transport)) {
+        if (wrapperType == wrapperType_Standalone) {
+            auto& bridge = suite::StandaloneAudioBridge::instance();
+            bridge.mixMetronomeIfEnabled(buffer.getWritePointer(0), buffer.getWritePointer(1), numSamples, getSampleRate());
+            const float* chans[2] = { buffer.getReadPointer(0), buffer.getReadPointer(1) };
+            bridge.tapAudioBlock(chans, 2, numSamples);
+        }
+        return;
+    }
     const double beatsPerSample = transport.bpm / (60.0 * getSampleRate());
     const auto eventTransport = [&](int offset) {
         auto position = transport;
@@ -202,6 +261,7 @@ void OpenClapperProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         displayVelocity.store(1.0f, std::memory_order_relaxed);
         engine_.handleMidi(settings, eventTransport(0), {.noteNumber = 69, .velocity = 1.0f, .audition = true});
     }
+    const auto scaleType = static_cast<suite::ScaleLockType>(rt.scaleLockType);
     // Render between events so arbitrary MIDI density needs no audio-thread container growth.
     int cursor = 0;
     for (const auto meta : midi) {
@@ -210,21 +270,86 @@ void OpenClapperProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         cursor = offset;
         if (meta.numBytes > 3) continue;
         const auto message = meta.getMessage();
+        if (rt.midiChannelFilter > 0 && message.getChannel() > 0 && message.getChannel() != rt.midiChannelFilter)
+            continue;
         if (message.isNoteOnOrOff()) {
-            const float velocity = message.getFloatVelocity();
+            const int rawNote = message.getNoteNumber();
+            const int note = (scaleType == suite::ScaleLockType::Off)
+                ? rawNote
+                : suite::applyScaleLock(rawNote, rt.scaleLockRoot, scaleType);
+            const float rawVel = message.getFloatVelocity();
+            const float velocity = message.isNoteOn() ? suite::shapeCurve01(rawVel, rt.velocityCurve) : rawVel;
             if (message.isNoteOn()) displayVelocity.store(velocity, std::memory_order_relaxed);
             engine_.handleMidi(settings, eventTransport(offset), {
-                .noteNumber = message.getNoteNumber(), .velocity = velocity,
+                .noteNumber = note, .velocity = velocity,
                 .noteOff = message.isNoteOff(), .channel = message.getChannel()});
+        } else if (message.isPitchWheel()) {
+            const float range = rt.pitchBendRangeOverride > 0 ? static_cast<float>(rt.pitchBendRangeOverride) : 2.0f;
+            const float norm = (static_cast<float>(message.getPitchWheelValue()) - 8192.0f) / 8192.0f;
+            pitchBendSemis_ = norm * range;
+            settings.synth.pitchBendSemitones = pitchBendSemis_;
+        } else if (message.isProgramChange()) {
+            if (!rt.ignoreProgramChange) {
+                const int bankOffset = (midiBankMsb_ * 128 + midiBankLsb_) * 128;
+                const int target = bankOffset + message.getProgramChangeNumber();
+                const int total = getNumPrograms();
+                if (total > 0 && target >= 0 && target < total) {
+                    pendingMidiProgram_.store(target, std::memory_order_release);
+                    midiCc.clearPerformance();
+                    settings = openclapper::params::readSettings(parameters, &midiCc);
+                    settings.zeroLatency = rt.zeroLatencyMode;
+                    settings.synth.pitchBendSemitones = pitchBendSemis_;
+                }
+            }
         } else if (message.isController()) {
-            const openclapper::core::MidiCcEvent cc{0, message.getControllerNumber(), message.getControllerValue()};
-            if (midiCc.applyCc(cc.controller, cc.value))
+            const int ccNum = message.getControllerNumber();
+            const int ccVal = message.getControllerValue();
+            if (ccNum == 120) {
+                engine_.panic();
+                pitchBendSemis_ = 0.0f;
+                settings.synth.pitchBendSemitones = 0.0f;
+                continue;
+            }
+            if (ccNum == 123) {
+                engine_.allNotesOff(settings);
+                continue;
+            }
+            if (ccNum == 121) {
+                midiCc.clearPerformance();
+                pitchBendSemis_ = 0.0f;
                 settings = openclapper::params::readSettings(parameters, &midiCc);
+                settings.zeroLatency = rt.zeroLatencyMode;
+                settings.synth.pitchBendSemitones = 0.0f;
+                const openclapper::core::MidiCcEvent cc{0, 121, 0};
+                std::array<float*, 2> main{buffer.getWritePointer(0), buffer.getWritePointer(1)};
+                engine_.process(settings, eventTransport(offset), {}, main.data(), 2, 0, std::span(&cc, 1));
+                continue;
+            }
+            if (midiCc.applyCc(ccNum, ccVal)) {
+                settings = openclapper::params::readSettings(parameters, &midiCc);
+                settings.zeroLatency = rt.zeroLatencyMode;
+                settings.synth.pitchBendSemitones = pitchBendSemis_;
+            } else {
+                if (ccNum == 0) { midiBankMsb_ = ccVal; continue; }
+                if (ccNum == 32) { midiBankLsb_ = ccVal; continue; }
+                if (ccNum == 64) {
+                    const bool down = rt.sustainInverted ? (ccVal < 64) : (ccVal >= 64);
+                    engine_.setSustain(down, settings);
+                    continue;
+                }
+            }
+            const openclapper::core::MidiCcEvent cc{0, ccNum, ccVal};
             std::array<float*, 2> main{buffer.getWritePointer(0), buffer.getWritePointer(1)};
             engine_.process(settings, eventTransport(offset), {}, main.data(), 2, 0, std::span(&cc, 1));
         }
     }
     render(cursor, numSamples);
+    if (wrapperType == wrapperType_Standalone) {
+        auto& bridge = suite::StandaloneAudioBridge::instance();
+        bridge.mixMetronomeIfEnabled(buffer.getWritePointer(0), buffer.getWritePointer(1), numSamples, getSampleRate());
+        const float* chans[2] = { buffer.getReadPointer(0), buffer.getReadPointer(1) };
+        bridge.tapAudioBlock(chans, 2, numSamples);
+    }
 
     // Update GUI telemetry
     float shownPeak = displayPeak.load(std::memory_order_relaxed);
@@ -274,6 +399,8 @@ void OpenClapperProcessor::selectPreset(int index) {
             if (auto* parameter = parameters.getParameter(openclapper::params::kPreset))
                 parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(index)));
     });
+    lastLoadedState_ = captureSoundState();
+    patchManager_.recordRecent("factory:" + juce::String(index));
     updateHostDisplay(ChangeDetails().withProgramChanged(true).withNonParameterStateChanged(true));
     lastSession_.markDirty();
 }
@@ -353,7 +480,19 @@ void OpenClapperProcessor::applySoundTree(const juce::ValueTree& incoming, Apply
     undo_.suspend();
     ++loading_;
     auto state = incoming.createCopy();
-    if (kind == ApplyKind::session) midiCc.restoreState(state);
+    if (kind == ApplyKind::session) {
+        midiCc.restoreState(state);
+        if (auto extTree = state.getChildWithName("OpenAMExtendedSettings"); extTree.isValid()) {
+            if (auto extXml = extTree.createXml()) {
+                suite::ExtendedSettings restored;
+                restored.fromXml(extXml.get());
+                extendedSettings_ = restored;
+                rtSettings_.publish(extendedSettings_.rt);
+                syncLatencyIfNeeded();
+            }
+        }
+    }
+    state.removeChild(state.getChildWithName("OpenAMExtendedSettings"), nullptr);
     state.removeChild(state.getChildWithName("MidiCcMappings"), nullptr);
     state.removeChild(state.getChildWithName("ABCompare"), nullptr);
     juce::MemoryBlock wavBlock;
@@ -463,6 +602,14 @@ void OpenClapperProcessor::getStateInformation(juce::MemoryBlock& destData) {
     if (editorHeight_.load() > 0) state.setProperty("editor_height", editorHeight_.load(), nullptr);
     ab_.write(state);
     midiCc.writeState(state);
+    if (auto extXml = extendedSettings_.toXml()) {
+        auto extTree = juce::ValueTree::fromXml(*extXml);
+        if (extTree.isValid()) {
+            if (auto prev = state.getChildWithName("OpenAMExtendedSettings"); prev.isValid())
+                state.removeChild(prev, nullptr);
+            state.appendChild(extTree, nullptr);
+        }
+    }
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     copyXmlToBinary(*xml, destData);
 }
@@ -565,6 +712,8 @@ bool OpenClapperProcessor::saveUserPreset(const juce::String& name) {
     setUserPresetName(clean);
     selectedPreset_ = -1;
     presetEdited_ = false;
+    lastLoadedState_ = captureSoundState();
+    refreshPatchBanks();
     return true;
 }
 
@@ -697,9 +846,21 @@ bool OpenClapperProcessor::playFrozen(juce::AudioBuffer<float>& buffer, const ju
     double position = freezePlayhead_.load();
     int restart = auditionPending_.exchange(false) ? 0 : -1;
     for (const auto meta : midi) {
-        if (meta.numBytes > 3 || restart >= 0) continue;
+        if (meta.numBytes > 3) continue;
         const auto message = meta.getMessage();
-        if (!message.isNoteOn()) continue;
+        if (message.isController()) {
+            const int ccNum = message.getControllerNumber();
+            if (ccNum == 120 || ccNum == 123) {
+                position = -1.0;
+                restart = -1;
+                continue;
+            }
+            if (ccNum == 121) {
+                midiCc.clearPerformance();
+                continue;
+            }
+        }
+        if (restart >= 0 || !message.isNoteOn()) continue;
         restart = std::clamp(meta.samplePosition, 0, buffer.getNumSamples());
         displayVelocity.store(message.getFloatVelocity(), std::memory_order_relaxed);
         freezeTriggers_.fetch_add(1);
@@ -756,6 +917,315 @@ juce::File OpenClapperProcessor::renderHitWav(const juce::File& destination) {
     double sampleRate = 48000.0;
     const auto buffer = renderHitBuffer(sampleRate, midiCc.valueFor(openclapper::params::kOutputGain));
     return writeWavFile(destination, buffer, sampleRate) ? destination : juce::File();
+}
+
+void OpenClapperProcessor::refreshPatchBanks() {
+    std::vector<suite::BankRecord> banks;
+    suite::BankRecord factory;
+    factory.id = "factory";
+    factory.name = "Factory Bank";
+    factory.kind = suite::BankKind::Factory;
+    factory.readOnly = true;
+    factory.originalIndex = 0;
+
+    const auto& presetList = openclapper::presets::factoryPresets();
+    factory.patches.reserve(presetList.size());
+    for (size_t i = 0; i < presetList.size(); ++i) {
+        const juce::String fullName(presetList[i].name);
+        const auto family = fullName.upToFirstOccurrenceOf(" / ", false, false);
+        suite::PatchRecord rec;
+        rec.uri = "factory:" + juce::String(static_cast<int>(i));
+        rec.bankId = "factory";
+        rec.bankIndex = 0;
+        rec.slotIndex = static_cast<int>(i);
+        rec.name = fullName;
+        rec.nativeCategory = family.isNotEmpty() ? family : "Clap";
+        rec.stdCategory = "Percussion/Drum";
+        rec.readOnly = true;
+        rec.contentHash = suite::fnv1a64(fullName.toRawUTF8(), static_cast<size_t>(fullName.getNumBytesAsUTF8()));
+        factory.patches.push_back(std::move(rec));
+    }
+    banks.push_back(std::move(factory));
+
+    auto scanUserBank = [&](const juce::String& bankId, const juce::String& bankName, const juce::File& folder, int idx) {
+        suite::BankRecord bank;
+        bank.id = bankId;
+        bank.name = bankName;
+        bank.kind = suite::BankKind::User;
+        bank.readOnly = false;
+        bank.originalIndex = idx;
+        bank.folderPath = folder;
+        if (folder.isDirectory()) {
+            auto files = folder.findChildFiles(juce::File::findFiles, false, "*.xml;*.oclpreset;*.fxp");
+            files.sort();
+            int slot = 0;
+            for (const auto& f : files) {
+                if (f.getFileName().equalsIgnoreCase("favorites.xml")) continue;
+                suite::PatchRecord rec;
+                rec.uri = bankId + "::" + f.getFileNameWithoutExtension();
+                rec.bankId = bankId;
+                rec.bankIndex = idx;
+                rec.slotIndex = slot++;
+                rec.name = f.getFileNameWithoutExtension();
+                rec.nativeCategory = bankName;
+                rec.stdCategory = "Percussion/Drum";
+                rec.readOnly = false;
+                rec.sourceFile = f;
+                juce::MemoryBlock bytes;
+                if (f.loadFileAsData(bytes) && bytes.getSize() > 0)
+                    rec.contentHash = suite::fnv1a64(bytes.getData(), bytes.getSize());
+                bank.patches.push_back(std::move(rec));
+            }
+        }
+        banks.push_back(std::move(bank));
+    };
+
+    scanUserBank("user_default", "User Presets", userPresets_.directory(), 1);
+    if (userBanksRoot_.isDirectory()) {
+        int idx = 2;
+        for (const auto& sub : userBanksRoot_.findChildFiles(juce::File::findDirectories, false))
+            scanUserBank("user_" + sub.getFileName(), sub.getFileName(), sub, idx++);
+    }
+    patchManager_.setBanks(std::move(banks));
+}
+
+bool OpenClapperProcessor::loadPatchRecord(const suite::PatchRecord& rec) {
+    if (rec.bankId == "factory") {
+        if (rec.slotIndex < 0 || rec.slotIndex >= getNumPrograms()) return false;
+        selectPreset(rec.slotIndex);
+        return true;
+    }
+    if (rec.bankId == "user_default" && userPresets_.load(rec.name).has_value()) {
+        loadUserPreset(rec.name);
+        patchManager_.recordRecent(rec.uri);
+        return true;
+    }
+    if (!rec.sourceFile.existsAsFile()) return false;
+    const bool ok = importPatchFile(rec.sourceFile);
+    if (ok) patchManager_.recordRecent(rec.uri);
+    return ok;
+}
+
+bool OpenClapperProcessor::saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId) {
+    const auto clean = suite::UserPresetStore::sanitise(name);
+    if (clean.isEmpty()) return false;
+    if (bankId.isEmpty() || bankId == "user_default")
+        return saveUserPreset(clean);
+    juce::File folder = userPresets_.directory();
+    for (const auto& b : patchManager_.banks()) {
+        if (!b.readOnly && b.id == bankId && b.folderPath != juce::File()) {
+            folder = b.folderPath;
+            break;
+        }
+    }
+    if (!folder.createDirectory()) return false;
+    auto xml = captureSoundState().createXml();
+    if (xml == nullptr) return false;
+    if (!xml->writeTo(folder.getChildFile(clean + ".xml"))) return false;
+    setUserPresetName(clean);
+    selectedPreset_ = -1;
+    presetEdited_ = false;
+    lastLoadedState_ = captureSoundState();
+    refreshPatchBanks();
+    return true;
+}
+
+void OpenClapperProcessor::revertToSavedPatch() {
+    if (lastLoadedState_.isValid()) {
+        undo_.group("Revert Patch", [&] {
+            applySoundTree(lastLoadedState_, ApplyKind::slot);
+        });
+        presetEdited_ = false;
+        updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+        lastSession_.markDirty();
+        return;
+    }
+    const int idx = selectedPreset_.load();
+    if (idx >= 0 && idx < getNumPrograms())
+        selectPreset(idx);
+}
+
+void OpenClapperProcessor::initDefaultPatch() {
+    undo_.group("Init Patch", [&] {
+        ++loading_;
+        for (auto* p : getParameters()) {
+            auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p);
+            if (ranged == nullptr) continue;
+            if (isParamLocked(ranged->paramID)) continue;
+            if (ranged->paramID == openclapper::params::kPreset || ranged->paramID == openclapper::params::kLockIn) continue;
+            ranged->setValueNotifyingHost(ranged->getDefaultValue());
+        }
+        --loading_;
+        selectedPreset_ = -1;
+        setUserPresetName("Init Clap");
+        presetEdited_ = false;
+    });
+    lastLoadedState_ = captureSoundState();
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+}
+
+void OpenClapperProcessor::mutateCurrentPatch(float amount) {
+    undo_.group("Mutate Patch", [&] {
+        suite::PatchBankManager::mutateApvtsParameters(
+            parameters,
+            amount,
+            [this](const juce::String& id) { return isParamLocked(id); },
+            [](const juce::String& id) {
+                return id == openclapper::params::kOutputGain
+                    || id == openclapper::params::kLimiterEnabled
+                    || id == openclapper::params::kLimiterCeiling
+                    || id == openclapper::params::kPreset
+                    || id == openclapper::params::kLockIn;
+            },
+            static_cast<uint32_t>(juce::Time::getHighResolutionTicks()));
+        presetEdited_ = true;
+    });
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+}
+
+void OpenClapperProcessor::copyPatchToClipboard() {
+    clipboardState_ = captureSoundState();
+}
+
+bool OpenClapperProcessor::pastePatchFromClipboard() {
+    if (!clipboardState_.isValid()) return false;
+    undo_.group("Paste Patch", [&] {
+        ++loading_;
+        applyParameterChildren(clipboardState_, lockedParameterIds());
+        --loading_;
+        presetEdited_ = true;
+    });
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+    return true;
+}
+
+bool OpenClapperProcessor::importPatchFile(const juce::File& file) {
+    if (!file.existsAsFile()) return false;
+    const auto ext = file.getFileExtension().toLowerCase();
+    if (ext == ".zip") {
+        const auto dest = userBanksRoot_.getChildFile(file.getFileNameWithoutExtension());
+        std::vector<juce::File> extracted;
+        if (!suite::PatchBankManager::extractZipToFolder(file, dest, extracted)) return false;
+        refreshPatchBanks();
+        return true;
+    }
+    if (ext == ".fxp") {
+        juce::MemoryBlock chunk;
+        juce::String patchName;
+        if (!suite::PatchBankManager::readFxpChunk(file, patchName, chunk)) return false;
+        std::unique_ptr<juce::XmlElement> xml(getXmlFromBinary(chunk.getData(), static_cast<int>(chunk.getSize())));
+        if (xml == nullptr) xml = juce::XmlDocument::parse(chunk.toString());
+        if (xml == nullptr) return false;
+        const auto tree = juce::ValueTree::fromXml(*xml);
+        if (!tree.isValid()) return false;
+        undo_.group("Import Patch", [&] {
+            ++loading_;
+            applyParameterChildren(tree, lockedParameterIds());
+            --loading_;
+            selectedPreset_ = -1;
+            setUserPresetName(patchName.isNotEmpty() ? patchName : file.getFileNameWithoutExtension());
+            presetEdited_ = false;
+        });
+        lastLoadedState_ = captureSoundState();
+        updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+        lastSession_.markDirty();
+        return true;
+    }
+    auto xml = juce::XmlDocument::parse(file);
+    if (xml == nullptr) {
+        juce::MemoryBlock bytes;
+        if (file.loadFileAsData(bytes) && bytes.getSize() > 0)
+            xml = getXmlFromBinary(bytes.getData(), static_cast<int>(bytes.getSize()));
+    }
+    if (xml == nullptr) return false;
+    const auto tree = juce::ValueTree::fromXml(*xml);
+    if (!tree.isValid()) return false;
+    undo_.group("Import Patch", [&] {
+        ++loading_;
+        applyParameterChildren(tree, lockedParameterIds());
+        --loading_;
+        selectedPreset_ = -1;
+        setUserPresetName(file.getFileNameWithoutExtension());
+        presetEdited_ = false;
+    });
+    lastLoadedState_ = captureSoundState();
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
+    return true;
+}
+
+bool OpenClapperProcessor::exportPatchPackZip(const juce::File& destZip) {
+    std::vector<juce::File> files;
+    for (const auto& b : patchManager_.banks()) {
+        if (b.readOnly) continue;
+        for (const auto& p : b.patches)
+            if (p.sourceFile.existsAsFile()) files.push_back(p.sourceFile);
+    }
+    if (patchManager_.databaseFile().existsAsFile())
+        files.push_back(patchManager_.databaseFile());
+    if (files.empty()) {
+        const auto tmp = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                             .getChildFile("openClapper-export-" + juce::String(juce::Time::currentTimeMillis()) + ".fxp");
+        juce::MemoryBlock bin;
+        if (auto xml = captureSoundState().createXml())
+            copyXmlToBinary(*xml, bin);
+        suite::PatchBankManager::writeFxpChunk(tmp, 0x4F636C70u /* Oclp */, presetName(), bin);
+        files.push_back(tmp);
+        const bool ok = suite::PatchBankManager::exportFilesToZip(destZip, files);
+        tmp.deleteFile();
+        return ok;
+    }
+    return suite::PatchBankManager::exportFilesToZip(destZip, files);
+}
+
+bool OpenClapperProcessor::createUserPatchBank(const juce::String& name) {
+    const auto clean = suite::UserPresetStore::sanitise(name);
+    if (clean.isEmpty()) return false;
+    if (!userBanksRoot_.createDirectory()) return false;
+    if (!userBanksRoot_.getChildFile(clean).createDirectory()) return false;
+    refreshPatchBanks();
+    return true;
+}
+
+bool OpenClapperProcessor::renameUserPatchBank(const juce::String& bankId, const juce::String& newName) {
+    const auto clean = suite::UserPresetStore::sanitise(newName);
+    if (clean.isEmpty() || bankId == "factory" || bankId == "user_default") return false;
+    for (const auto& b : patchManager_.banks()) {
+        if (b.id != bankId || b.readOnly || !b.folderPath.isDirectory()) continue;
+        const auto target = b.folderPath.getSiblingFile(clean);
+        if (target.exists()) return false;
+        if (!b.folderPath.moveFileTo(target)) return false;
+        refreshPatchBanks();
+        return true;
+    }
+    return false;
+}
+
+bool OpenClapperProcessor::duplicateUserPatchBank(const juce::String& bankId) {
+    if (bankId == "factory") return false;
+    for (const auto& b : patchManager_.banks()) {
+        if (b.id != bankId || !b.folderPath.isDirectory()) continue;
+        if (!userBanksRoot_.createDirectory()) return false;
+        const auto target = userBanksRoot_.getNonexistentChildFile(b.name + " Copy", "");
+        if (!b.folderPath.copyDirectoryTo(target)) return false;
+        refreshPatchBanks();
+        return true;
+    }
+    return false;
+}
+
+bool OpenClapperProcessor::deleteUserPatchBank(const juce::String& bankId) {
+    if (bankId == "factory" || bankId == "user_default") return false;
+    for (const auto& b : patchManager_.banks()) {
+        if (b.id != bankId || b.readOnly || !b.folderPath.isDirectory()) continue;
+        if (!b.folderPath.deleteRecursively()) return false;
+        refreshPatchBanks();
+        return true;
+    }
+    return false;
 }
 
 // Juce plugin entry point

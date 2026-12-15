@@ -4,20 +4,30 @@
 #include "Panels.h"
 #include "Parameters.h"
 #include "PluginProcessor.h"
+#include "suite/ExtendedSettingsDialog.h"
+#include "suite/PatchBrowserComponent.h"
 #include "suite/PresetBrowser.h"
 #include "suite/SuiteBar.h"
+#include "suite/SuiteToolbar.h"
 
-class OpenClapperEditor : public juce::AudioProcessorEditor, private juce::Timer {
+class OpenClapperEditor : public juce::AudioProcessorEditor,
+                          public juce::FileDragAndDropTarget,
+                          private juce::Timer {
 public:
     explicit OpenClapperEditor(OpenClapperProcessor&);
     ~OpenClapperEditor() override;
     void paint(juce::Graphics&) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress& key) override;
+    bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void filesDropped(const juce::StringArray& files, int x, int y) override;
 
 private:
     void timerCallback() override;
     void refreshChrome();
+    void updateHoverInfo();
+    void togglePatchLibrary();
+    void toggleExtendedSettings();
     void stepPreset(int delta);
     void setPage(int index);
     void showPresetBrowser();
@@ -50,6 +60,10 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lockAttachment_;
     suite::SuiteBar suite_;
     suite::PresetBrowser browser_;
+    suite::HoverInfoBar hoverInfoBar_;
+    std::unique_ptr<suite::PatchBrowserComponent> patchBrowser_;
+    std::unique_ptr<suite::ExtendedSettingsDialog> settingsDialog_;
+    std::unique_ptr<juce::FileChooser> fileChooser_;
     std::array<juce::TextButton, 4> tabs_;
     std::array<std::unique_ptr<openclapper::ui::ControlPage>, 4> pages_;
     openclapper::ui::Waveform waveform_;

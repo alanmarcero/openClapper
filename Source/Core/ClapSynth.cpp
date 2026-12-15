@@ -693,11 +693,14 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
         }
     }
 
+    const float bendRatio = std::abs(settings.pitchBendSemitones) > 1.0e-4f
+        ? std::exp2(std::clamp(settings.pitchBendSemitones, -48.0f, 48.0f) / 12.0f)
+        : 1.0f;
     if (mainAge >= 0.0f && settings.noiseResonance > 0.001f) {
         const float resonance = std::clamp(settings.noiseResonance, 0.0f, 1.0f);
         const float resQ = 2.5f + resonance * 19.5f;
         const float nyquistGuard = sr * 0.45f;
-        const float resFreq = std::clamp(midiNoteToHz(69) * keyTrackingRatio_, 40.0f, nyquistGuard);
+        const float resFreq = std::clamp(midiNoteToHz(69) * keyTrackingRatio_ * bendRatio, 40.0f, nyquistGuard);
         if (std::abs(resFreq - lastNoiseResFreq_) > 0.4f || std::abs(resQ - lastNoiseResQ_) > 0.02f) {
             lastNoiseResFreq_ = resFreq;
             lastNoiseResQ_ = resQ;
@@ -724,7 +727,7 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
             * std::exp(-std::max(0.0f, mainAge) / pitchDecaySamples);
         const float pitchRatio = std::exp2(pitchSemitones / 12.0f);
         const float nyquistGuard = static_cast<float>(sampleRate_) * 0.48f;
-        const float fundamental = std::clamp(midiNoteToHz(69) * keyTrackingRatio_ * pitchRatio,
+        const float fundamental = std::clamp(midiNoteToHz(69) * keyTrackingRatio_ * pitchRatio * bendRatio,
                                              20.0f, nyquistGuard);
         const float toneQ = std::clamp(settings.toneQ, 0.5f, 12.0f);
         const float detuneL = std::exp2(-8.5f / 1200.0f);

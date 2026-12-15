@@ -227,6 +227,7 @@ public:
     void prepare(double sampleRate);
     void reset() noexcept;
     void process(float& left, float& right, const LimiterSettings& settings) noexcept;
+    void processZeroLatency(float& left, float& right, const LimiterSettings& settings) noexcept;
     // The gain the last sample got, 1 when the limiter is off.
     [[nodiscard]] float gain() const noexcept { return appliedGain_; }
 

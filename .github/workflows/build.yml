@@ -41,6 +41,7 @@ jobs:
         run: |
           codesign --force --deep --sign - "$ARTEFACTS/VST3/openClapper.vst3"
           codesign --force --deep --sign - "$ARTEFACTS/AU/openClapper.component"
+          codesign --force --deep --sign - "$ARTEFACTS/CLAP/openClapper.clap"
           codesign --force --deep --sign - "$ARTEFACTS/Standalone/openClapper.app"
 
       - name: Validate with pluginval
@@ -55,6 +56,7 @@ jobs:
           mkdir -p dist
           ditto "$ARTEFACTS/VST3/openClapper.vst3" "dist/openClapper.vst3"
           ditto "$ARTEFACTS/AU/openClapper.component" "dist/openClapper.component"
+          ditto "$ARTEFACTS/CLAP/openClapper.clap" "dist/openClapper.clap"
           ditto "$ARTEFACTS/LV2/openClapper.lv2" "dist/openClapper.lv2"
           ditto "$ARTEFACTS/Standalone/openClapper.app" "dist/openClapper.app"
           python3 scripts/package_notices.py dist
@@ -102,6 +104,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item -Recurse "$env:ARTEFACTS/VST3/openClapper.vst3" dist/
+          if (Test-Path "$env:ARTEFACTS/CLAP/openClapper.clap") { Copy-Item -Recurse "$env:ARTEFACTS/CLAP/openClapper.clap" dist/ }
           Copy-Item -Recurse "$env:ARTEFACTS/LV2/openClapper.lv2" dist/
           Copy-Item "$env:ARTEFACTS/Standalone/openClapper.exe" dist/
           python scripts/package_notices.py dist
@@ -150,6 +153,7 @@ jobs:
         run: |
           mkdir -p dist
           cp -r "$ARTEFACTS/VST3/openClapper.vst3" "$ARTEFACTS/LV2/openClapper.lv2" dist/
+          if [ -e "$ARTEFACTS/CLAP/openClapper.clap" ]; then cp -r "$ARTEFACTS/CLAP/openClapper.clap" dist/; fi
           cp "$ARTEFACTS/Standalone/openClapper" dist/
           python3 scripts/package_notices.py dist
           (cd dist && zip -qr ../openClapper-Linux.zip .)

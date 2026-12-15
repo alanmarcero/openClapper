@@ -15,11 +15,13 @@ public:
     void setPresetsOpen(bool open);
 
     std::function<void()> onUndo, onRedo, onShowA, onShowB, onCopyAToB, onCopyBToA, onPresets;
+    std::function<void()> onPanic, onLibrary, onSettings;
     std::function<juce::File()> onDragWav;
 
 private:
     juce::TextButton undo_{ "Undo" }, redo_{ "Redo" };
     juce::TextButton a_{ "A" }, b_{ "B" }, aToB_{ "A to B" }, bToA_{ "B to A" }, presets_{ "Presets" };
+    juce::TextButton panic_{ "Panic" }, library_{ "Library" }, settings_{ "Setup" };
     WavDragButton drag_;
 };
 

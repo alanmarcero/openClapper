@@ -10,6 +10,9 @@ SuiteBar::SuiteBar() {
     aToB_.setTooltip("Copy slot A onto slot B.");
     bToA_.setTooltip("Copy slot B onto slot A.");
     presets_.setTooltip("Browse factory and user presets.");
+    panic_.setTooltip("All Sound Off / MIDI Panic.");
+    library_.setTooltip("Open multi-bank patch library, tags, playlists, and import/export.");
+    settings_.setTooltip("Open Extended Settings (Audio, Zero-Latency, MIDI, Tuning, Interface).");
     undo_.setTitle("Undo");
     redo_.setTitle("Redo");
     a_.setTitle("Slot A");
@@ -17,6 +20,9 @@ SuiteBar::SuiteBar() {
     aToB_.setTitle("Copy A to B");
     bToA_.setTitle("Copy B to A");
     presets_.setTitle("Presets");
+    panic_.setTitle("MIDI Panic");
+    library_.setTitle("Patch Library");
+    settings_.setTitle("Extended Settings");
     drag_.setTitle("Drag WAV");
     a_.setClickingTogglesState(false);
     b_.setClickingTogglesState(false);
@@ -27,8 +33,12 @@ SuiteBar::SuiteBar() {
     aToB_.onClick = [this] { if (onCopyAToB) onCopyAToB(); };
     bToA_.onClick = [this] { if (onCopyBToA) onCopyBToA(); };
     presets_.onClick = [this] { if (onPresets) onPresets(); };
+    panic_.onClick = [this] { if (onPanic) onPanic(); };
+    library_.onClick = [this] { if (onLibrary) onLibrary(); };
+    settings_.onClick = [this] { if (onSettings) onSettings(); };
     drag_.onPrepareFile = [this] { return onDragWav ? onDragWav() : juce::File(); };
-    for (auto* button : { &undo_, &redo_, &a_, &b_, &aToB_, &bToA_, &presets_, static_cast<juce::TextButton*>(&drag_) })
+    for (auto* button : { &undo_, &redo_, &a_, &b_, &aToB_, &bToA_, &presets_, &panic_, &library_, &settings_,
+                          static_cast<juce::TextButton*>(&drag_) })
         addAndMakeVisible(*button);
     setAbSlotB(false);
     setUndoEnabled(false, false);
@@ -54,17 +64,23 @@ void SuiteBar::resized() {
         component.setBounds(area.removeFromLeft(width).reduced(0, 4));
         area.removeFromLeft(6);
     };
-    takeLeft(undo_, 72);
-    takeLeft(redo_, 72);
-    area.removeFromLeft(8);
-    takeLeft(a_, 48);
-    takeLeft(b_, 48);
-    area.removeFromLeft(8);
-    takeLeft(aToB_, 78);
-    takeLeft(bToA_, 78);
-    drag_.setBounds(area.removeFromRight(112).reduced(0, 4));
-    area.removeFromRight(6);
-    presets_.setBounds(area.removeFromRight(96).reduced(0, 4));
+    takeLeft(undo_, 70);
+    takeLeft(redo_, 70);
+    area.removeFromLeft(6);
+    takeLeft(a_, 46);
+    takeLeft(b_, 46);
+    area.removeFromLeft(6);
+    takeLeft(aToB_, 74);
+    takeLeft(bToA_, 74);
+    auto takeRight = [&](juce::Component& component, int width) {
+        component.setBounds(area.removeFromRight(width).reduced(0, 4));
+        area.removeFromRight(6);
+    };
+    takeRight(drag_, 106);
+    takeRight(presets_, 86);
+    takeRight(library_, 74);
+    takeRight(settings_, 68);
+    panic_.setBounds(area.removeFromRight(64).reduced(0, 4));
 }
 
 } // namespace suite
