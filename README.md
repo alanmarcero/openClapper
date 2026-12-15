@@ -1,93 +1,79 @@
-# openClapper v3.11.0
+# openClapper
 
-[Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest)
+Pitched, four-layer clap synthesizer instrument plugin. Combines a multi-hand pre-clap flam, a MIDI-tuned resonant body, a shaped noise tail, and a transient layer with built-in effects, MIDI roll triggers, and multi-output routing.
 
-## Beta
+[Download latest release](https://github.com/alanmarcero/openClapper-releases/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
 
-All of these plugins are in beta. The macOS and Linux builds are not up to date, so the Windows build is the one to use for now. A plugin can change dramatically from one release to the next, but the goal is for each one to keep getting better.
+![openClapper](docs/screenshots/preview.png)
 
-openClapper is a pitched, four-layer clap synthesizer. Play the resonant body from a MIDI keyboard, add a flam of up to five hands, and set how much noise follows the strike. **Audition A4** previews the current sound from any page.
+## Features and controls
 
-![Clap editor with a rendered waveform, a close view of the hand bursts, the preset browser, and controls for hand spacing, tuned body, noise tail and output](docs/screenshots/preview.png)
+openClapper is an 8-voice polyphonic drum synthesizer that reports 64 samples of latency from its lookahead brickwall limiter. The interface is organized into four pages: Clap, Layers, Effects, and MIDI.
 
-## Choose a clap
+| Section | Controls and behavior |
+| --- | --- |
+| Pre-clap flam | 1 to 5 micro-bursts constrained within 5 ms so claps stay on the beat, with spacing (0 to 5 ms), burst decay (2 to 35 ms), timing/pitch humanize (0% to 100%), pan spread (0% to 100%), and level |
+| Tuned body | Coupled modal palm resonator tuned to the incoming MIDI note with key tracking (0% to 100%), resonance Q (0.5 to 12.0), decay (15 to 1200 ms), pitch sweep (-24 to +24 st over 3 to 600 ms), HPF/LPF, Impact punch (0% to 100%), and level |
+| Noise tail | Four textures (White, Pink with independent stereo filters, Velvet, and Lo-Fi on a shared 12 kHz clock), attack (0 to 5 ms), hold (0 to 90 ms), decay (20 to 2200 ms), decay curve (-100% to +100%), HPF/LPF, pitched Noise tone resonance, stereo width (0% to 200%), and level |
+| Transient | Three click shapes (Needle, Crack, Thump), frequency (1 to 12 kHz), decay (0.2 to 20 ms), and level |
+| Effects | Oversampled/ADAA distortion (Tape, Tube, Hard Clip, Wavefold with drive, tone, mix), stereo compressor (threshold, 1:1 to 20:1 ratio, attack, release, makeup, mix), gated stereo reverb (size, 50 to 2500 ms decay, damping, 0 to 1400 ms gate, mix), tempo-synced dotted-eighth echo (138 BPM fallback), and host-synced reverse swell (Off, Beat End, Beat 4 Auto, 1/2 Beat, 1/4 Beat) |
+| Output | 3-band stereo EQ (low shelf, mid peak, high shelf, +/-12 dB with note-snapped frequency bands), stereo width (0% to 200%), output gain (-36 to +12 dB), peak and gain-reduction meter, and brickwall limiter (ceiling -12 to 0 dB, release 5 to 100 ms, 64-sample lookahead) |
+| MIDI and performance | One-shot mode or Hold notes ADSR (attack/decay 0 to 10 s, sustain 0% to 100%, release 0 to 20 s), key and velocity trigger zones, choke groups 0-16, host-synced Roll & fill (1/8, 1/16, 1/32, 1/16 triplet, 1 to 32 hits), and per-layer mute, solo, and velocity response (0% to 200% on Body, Noise, and Transient) |
 
-The 56 factory sounds span six dance styles: 16 Uplifting and eight each of Rolling, Progressive, Psy, Tech, and Classic. **Previous** and **Next** step through the bank. All factory sounds play as one-shots. They are level-matched, and the limiter is a ceiling above the clap rather than the sound of it.
+Additional workflow and routing features:
 
-| Style | Try | Sound |
-| --- | --- | --- |
-| Uplifting | Downbeat, Euphoria, High Gallery | Massive ensemble claps, chest punch, and long gated stadium tails for uplifting drops. |
-| Rolling | Two Hands, Sixteenth, Pocket Drag | Punchy groove claps and rhythmic flams for rolling basslines. |
-| Progressive | Cupped Palm, Archway, Booth Air | Warm, sustained claps with full body weight and lush mid-sized rooms. |
-| Psy | Fingertips, Tripwire, Five Across | Punchy multi-hand transients and tight yet weighty gated tails for fast psy patterns. |
-| Tech | Dry Chalk, Concrete, Mono Print | Solid club hits and wide concrete-gated backbeats. |
-| Classic | Paper Fold, Palm Circle, Last Accent | Analog-inspired hand spreads and warm vintage studio rooms. |
+- Multi-output bus layout provides the main stereo Output plus four auxiliary stereo buses (Body, Noise, Transient, Pre-clap) tapped before shared effects and stereo width.
+- Lock in renders the current clap hit into an internal buffer and plays back that frozen sample until toggled off.
+- Drag WAV exports the current clap directly into a DAW track or folder. Audition A4 previews the sound from any page.
+- 56 read-only factory presets span six styles (16 Uplifting, plus 8 each in Rolling, Progressive, Psy, Tech, and Classic). User presets save, rename, delete, search, and favorite under `~/Documents/Alan Marcero/openClapper/Presets`.
+- Undo/Redo (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z) and A/B compare slots with copy actions.
+- Right-click (or Alt-click) any parameter control to assign MIDI CC 0-127, open the Value submenu, or toggle Lock Param across preset loads. Default MIDI CCs remain supported when unmapped: CC 7 (master volume), CC 74 (noise brightness), CC 120 (all sound off), CC 121 (reset controllers), and CC 123 (all notes off).
+- Fixed-aspect resizable editor window with session-saved scale and beat-synced hand indicator.
 
-The animated hands beside the page tabs meet on each host beat and follow tempo changes and seeks. They rest when playback stops. Standalone and hosts without transport timing use the internal 138 BPM clock.
+## Screenshots
 
-The **Clap** page shows a dry A4 preview, four-knob cards for **Hand spacing**, **Tuned body** (with **Impact** punch/chest slam), **Noise tail**, and **Finish** (with **Room gate**), and the **Output** section (dual-layer 3-band EQ with ±12 dB gain and note-snapped frequency selection across two octaves per band, stereo width, output gain, and brickwall limiter). Both every section header and every individual control have lock toggles so locked parameters stay put when browsing factory presets. The **Hands** view next to the waveform shows the first 10 ms. The peach trace is the hand bursts, and a tick marks where each one starts. Its caption gives the spacing the bursts play, which is shorter than **Spacing** when the bursts would not fit in 5 ms. **Body decay** and **Noise decay** shape the pitched body and noise tail separately.
+Layers view:
 
-The window can be resized, and the last size is saved with the session. **Undo** and **Redo** (also Cmd/Ctrl+Z and Shift+Cmd/Ctrl+Z) step through knob and preset changes. **A** and **B** keep two full setups, with **A to B** and **B to A** to copy between them. **Presets** searches the factory bank and your own sounds, and stars the ones you want to keep handy. Factory sounds stay read-only. Saved sounds go in `Documents/Alan Marcero/openClapper/Presets`. **Drag WAV** pulls the current hit out as a WAV file.
+![openClapper Layers view](assets/openClapper-screenshot-advanced.png)
 
-## Shape the layers
+Effects view:
 
-On **Layers**, set the timing, decay and stereo placement of the pre-claps. Shape the tuned clap body with its resonance, pitch sweep and filters. Noise has its own attack, hold, decay, curve and stereo width. The transient has its own shape, frequency and decay.
+![openClapper Effects view](assets/openClapper-effects.png)
 
-In v3.3, each flam contact takes 0.35 ms to rise, and successive contacts build toward the main strike. Pink noise uses independent left and right filters. Lo-fi noise samples the two channels independently on a shared 12 kHz clock, keeping its texture consistent across host sample rates.
+MIDI and envelope view:
 
-![Layers page showing the four sound sources and their individual envelopes and filters](assets/openClapper-screenshot-advanced.png)
+![openClapper MIDI and envelope view](assets/openClapper-performance.png)
 
-## Play as a synthesizer
+## Formats and platforms
 
-Open **MIDI** and select **Hold notes**. The body and noise sustain while the key is down and release when the matching note and channel send note-off. Set attack and decay up to 10 seconds, sustain from 0% to 100%, and release up to 20 seconds. Switch to **One-shot** to use the individual layer decays again. The audition button automatically releases held sounds.
+`CMakeLists.txt` defines the following JUCE plugin targets:
 
-Set the inclusive MIDI key and velocity ranges. Choke group 0 allows overlaps. Groups 1–16 stop older voices in the same group. Audition bypasses the key and velocity ranges. Solo or mute each layer independently. Body, noise, and transient have adjustable velocity response from 0% (constant) through 100% (linear) to 200% (squared). Pre-claps follow velocity.
+| Platform | Target formats |
+| --- | --- |
+| macOS | VST3, AU, LV2, Standalone |
+| Windows | VST3, LV2, Standalone |
+| Linux | VST3, LV2, Standalone |
 
-**Roll & fill** repeats a held note at 1/8, 1/16, 1/32, or 1/16 triplet spacing. The first hit plays on the MIDI note and repeats align to the DAW grid. Set 1–32 hits. Rolls stop at note-off, transport stop, or seek.
+Beta status: all plugins in this collection are in beta and may change substantially between releases. Prebuilt GitHub releases currently ship Windows x64 binaries (`openClapper-Windows.zip` with VST3, LV2, and Standalone). Prebuilt macOS and Linux packages are not kept up to date yet; build from source on those platforms if needed.
 
-![MIDI and envelope page with Hold notes selected, an editable ADSR, trigger zones, roll controls and layer mute, solo and velocity settings](assets/openClapper-performance.png)
+## Build from source
 
-## Add effects and route audio
+Requirements: CMake 3.22 or newer, a C++20 compiler, and Git (CMake fetches JUCE 8.0.9 and Catch2 v3.9.1 automatically via `FetchContent`). On Linux, install the standard JUCE X11, ALSA, and FreeType development libraries.
 
-On **Effects**, adjust drive, compression, gated stereo reverb, dotted-eighth echo, and reverse swell. Output EQ, stereo width, output gain, and limiting live on the **Clap** page under **Output**. Echo follows host tempo and uses 138 BPM if the host supplies none. **Lock in** renders the current hit and plays that recording until you turn it off. In hosts with multi-output support, route the body, noise, transient, and pre-clap to separate stereo buses. Each bus includes its layer controls and master gain, before shared effects and stereo width.
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --parallel
+ctest --test-dir build --output-on-failure
+```
 
-![Effects page showing drive, compressor, gated room, echo, reverse, and output controls](assets/openClapper-effects.png)
+On Windows or other multi-config generators, pass `-C Release` to `ctest`:
 
-MIDI CC 7 adjusts master level and CC 74 controls noise brightness. CC 120 stops sound and effect tails, CC 121 resets the two controller overrides, and CC 123 releases held notes.
+```bash
+ctest --test-dir build -C Release --output-on-failure
+```
 
-## Changes in 3.5
+CMake options: `-DOC_BUILD_PLUGIN=OFF` builds only the core DSP library and unit tests; `-DOC_BUILD_TESTS=OFF` skips Catch2 and test targets.
 
-The Sub Thump, Saturated Tri and Cyber Square body voices are removed. They were stacked sine harmonics, which sounded like a synth tone rather than a clap. The tuned body is now always the resonant band-pass voice, and the **Voice** control is gone. Factory presets that used a removed voice now use the band-pass body. Earlier sessions keep every other setting.
+## License
 
-## Changes in 3.11
-
-The editor can be resized and remembers its size. The DAW program list shows all 56 factory claps in the same order as the bank. You can undo edits, compare two setups, save your own presets, and drag the current hit out as a WAV.
-
-## Changes in 3.10
-
-Factory claps have their hand smack back. The 1 kHz body and a little 200–500 Hz weight sit under the bright top, so they read as claps rather than hi-hats. They still hit on the note.
-
-## Changes in 3.9
-
-Factory claps land on the note. Hand spacing and noise attack stop at 5 ms, and older sessions are pulled back to that limit. The bank is bright trance claps: crisp mids and open highs, with no dark or muffled presets.
-
-## Changes in 3.8
-
-- The tuned body is a short strike plus a wide noise color. It no longer keeps a metallic ring through the decay.
-- Clicks are filtered noise bursts. Hand spacing, body decay, and noise decay still shape the clap.
-- Noise tails fall away smoothly. The room gate closes on a slow curve.
-- Drive no longer shifts the waveform off centre.
-- Factory claps are level-matched, with the limiter sitting above them.
-- Saved sessions keep their parameter values.
-
-## Changes in 3.7
-
-- Added the **Impact** control (`impact_punch`) in **Tuned body** to layer chest slam weight, mid-chest resonator body, and multi-hand crowd saturation without burying crisp transients.
-- Extended body decay (`15–1200 ms`), noise hold/decay (`0–90 ms` hold, `20–2200 ms` decay), and gated room tail (`0–1400 ms`), and brought **Room gate** directly onto the **Finish** card on the **Clap** page.
-- Re-voiced all 56 factory claps for full stadium and club impact rather than thin, short snaps.
-
-## Formats and compatibility
-
-macOS includes AU, VST3, LV2, and Standalone. Windows and Linux include VST3, LV2, and Standalone. Older sessions restore their saved parameter values and appear as **Custom sound**. The DAW program list shows all 56 factory sounds in the same order as the editor. The original Preset Index automation still covers the first 44 positions, so older sessions keep their values.
-
-AGPL-3.0. See [LICENSE](LICENSE).
+GNU Affero General Public License v3.0 (AGPL-3.0). See [LICENSE](LICENSE). JUCE remains under its own license.
