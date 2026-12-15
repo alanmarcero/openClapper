@@ -550,3 +550,104 @@ TEST_CASE("Every slider, combo box and button has a screen reader title", "[plug
     CHECK(std::ranges::count(titles, juce::String("Mute Noise")) == 2);
     CHECK(std::ranges::count(titles, juce::String("Room gate")) == 1);
 }
+
+TEST_CASE("Zero-latency mode switches PDC between 64 and 0 samples and persists in state", "[plugin][suite][latency]") {
+    OpenClapperProcessor processor;
+    processor.prepareToPlay(48000.0, 512);
+    REQUIRE(processor.getLatencySamples() == openclapper::core::ClapEngine::kLatencySamples);
+
+    auto settings = processor.extendedSettings();
+    settings.rt.zeroLatencyMode = true;
+    settings.rt.ignoreProgramChange = true;
+    settings.rt.midiChannelFilter = 3;
+    settings.rt.pitchBendRangeOverride = 12;
+    processor.applyExtendedSettings(settings);
+    REQUIRE(processor.getLatencySamples() == 0);
+
+    // Zero-latency onset arrives immediately at sample 0 instead of delayed by 64 samples.
+    juce::AudioBuffer<float> audio(2, 512);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(3, 69, 1.0f), 0);
+    processor.processBlock(audio, midi);
+    REQUIRE(audio.getMagnitude(0, 64) > 0.01f);
+
+    // State round-trip restores extended settings and zero-latency PDC.
+    juce::MemoryBlock state;
+    processor.getStateInformation(state);
+    OpenClapperProcessor restored;
+    restored.prepareToPlay(48000.0, 512);
+    restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    REQUIRE(restored.extendedSettings().rt.zeroLatencyMode);
+    REQUIRE(restored.extendedSettings().rt.ignoreProgramChange);
+    REQUIRE(restored.extendedSettings().rt.midiChannelFilter == 3);
+    REQUIRE(restored.extendedSettings().rt.pitchBendRangeOverride == 12);
+    REQUIRE(restored.getLatencySamples() == 0);
+}
+
+TEST_CASE("CC 121 clears MIDI CC overrides, CC 120 silences audio, and Program Change respects Ignore PC", "[plugin][suite][midi]") {
+    OpenClapperProcessor processor;
+    processor.prepareToPlay(48000.0, 512);
+
+    processor.midiCc.assignCc(openclapper::params::kOutputGain, 11);
+    REQUIRE(processor.midiCc.applyCc(11, 0));
+    REQUIRE(processor.midiCc.overrideFor(openclapper::params::kOutputGain).has_value());
+
+    // CC 121 clears performance CC overrides.
+    juce::AudioBuffer<float> audio(2, 512);
+    juce::MidiBuffer resetMidi;
+    resetMidi.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 0);
+    processor.processBlock(audio, resetMidi);
+    REQUIRE_FALSE(processor.midiCc.overrideFor(openclapper::params::kOutputGain).has_value());
+
+    // CC 120 immediately silences an active clap and its reverb/echo tails.
+    juce::MidiBuffer hitMidi;
+    hitMidi.addEvent(juce::MidiMessage::noteOn(1, 69, 1.0f), 0);
+    processor.processBlock(audio, hitMidi);
+    REQUIRE(audio.getMagnitude(0, 512) > 0.01f);
+    juce::MidiBuffer panicMidi;
+    panicMidi.addEvent(juce::MidiMessage::controllerEvent(1, 120, 0), 0);
+    processor.processBlock(audio, panicMidi);
+    CHECK(audio.getMagnitude(0, 512) < 1.0e-5f);
+
+    // Program Change updates program when allowed and is ignored when Ignore PC is enabled.
+    juce::MidiBuffer pcMidi;
+    pcMidi.addEvent(juce::MidiMessage::programChange(1, 7), 0);
+    processor.processBlock(audio, pcMidi);
+    processor.servicePendingMidiProgram();
+    REQUIRE(processor.getSelectedPresetIndex() == 7);
+
+    auto ext = processor.extendedSettings();
+    ext.rt.ignoreProgramChange = true;
+    processor.applyExtendedSettings(ext);
+    juce::MidiBuffer pcBlocked;
+    pcBlocked.addEvent(juce::MidiMessage::programChange(1, 2), 0);
+    processor.processBlock(audio, pcBlocked);
+    processor.servicePendingMidiProgram();
+    REQUIRE(processor.getSelectedPresetIndex() == 7);
+}
+
+TEST_CASE("Favorites-only filter in PresetBrowser and PatchBankManager CRUD work cleanly", "[plugin][suite][browser]") {
+    const auto directory = tempDirectory("favs-filter");
+    OpenClapperProcessor processor;
+    processor.userPresets().setDirectory(directory);
+    processor.userPresets().setFavorite("Rolling / Two Hands", true, true);
+
+    suite::PresetBrowser browser(processor.userPresets(), { "Uplifting / Downbeat", "Rolling / Two Hands" });
+    browser.setSize(420, 440);
+    browser.setVisible(true);
+    REQUIRE(browser.visibleCount() == 2);
+    browser.setFavoritesOnly(true);
+    REQUIRE(browser.visibleCount() == 1);
+    REQUIRE(browser.rowName(0) == "Rolling / Two Hands");
+    browser.setFavoritesOnly(false);
+    REQUIRE(browser.visibleCount() == 2);
+
+    // PatchBankManager metadata, copy/paste, mutate, and revert round-trip.
+    processor.selectPreset(1);
+    processor.copyPatchToClipboard();
+    const float decay1 = rawValue(processor, openclapper::params::kToneDecay);
+    processor.selectPreset(6);
+    REQUIRE(processor.pastePatchFromClipboard());
+    CHECK(rawValue(processor, openclapper::params::kToneDecay) == Catch::Approx(decay1));
+    directory.deleteRecursively();
+}

@@ -1,7 +1,11 @@
 #pragma once
 
+#include "../suite/ExtendedSettings.h"
 #include "../suite/LastSessionState.h"
+#include "../suite/LockFreeQueue.h"
 #include "../suite/MidiCcMapping.h"
+#include "../suite/PatchBankManager.h"
+#include "../suite/StandaloneAudioBridge.h"
 
 #include "ClapEngine.h"
 #include "suite/AbSlots.h"
@@ -46,6 +50,30 @@ public:
     void setStateInformation(const void* data, int sizeInBytes) override;
 
     void triggerAudition() noexcept { auditionPending_.store(true); }
+    void triggerPanic() noexcept;
+    void syncLatencyIfNeeded();
+    void servicePendingMidiProgram();
+
+    suite::ExtendedSettings& extendedSettings() noexcept { return extendedSettings_; }
+    const suite::ExtendedSettings& extendedSettings() const noexcept { return extendedSettings_; }
+    void applyExtendedSettings(const suite::ExtendedSettings& next);
+    suite::MtsEspClient& mtsClient() noexcept { return mtsClient_; }
+    suite::PatchBankManager& patchManager() noexcept { return patchManager_; }
+
+    void refreshPatchBanks();
+    bool loadPatchRecord(const suite::PatchRecord& rec);
+    bool saveCurrentPatchToUserBank(const juce::String& name, const juce::String& bankId = {});
+    void revertToSavedPatch();
+    void initDefaultPatch();
+    void mutateCurrentPatch(float amount);
+    void copyPatchToClipboard();
+    bool pastePatchFromClipboard();
+    bool importPatchFile(const juce::File& file);
+    bool exportPatchPackZip(const juce::File& dest);
+    bool createUserPatchBank(const juce::String& name);
+    bool renameUserPatchBank(const juce::String& bankId, const juce::String& newName);
+    bool duplicateUserPatchBank(const juce::String& bankId);
+    bool deleteUserPatchBank(const juce::String& bankId);
 
     [[nodiscard]] bool isParamLocked(const juce::String& id) const;
     void setParamLocked(const juce::String& id, bool locked);
@@ -124,11 +152,24 @@ private:
 
     openclapper::core::ClapEngine engine_;
     std::atomic<bool> auditionPending_{ false };
+    std::atomic<bool> panicPending_{ false };
+    std::atomic<int> pendingMidiProgram_{ -1 };
+    int midiBankMsb_ = 0;
+    int midiBankLsb_ = 0;
+    float pitchBendSemis_ = 0.0f;
+    int reportedLatencySamples_ = openclapper::core::ClapEngine::kLatencySamples;
     std::atomic<int> currentProgram_{0}, selectedPreset_{0};
     std::atomic<int> editorWidth_{0}, editorHeight_{0};
     mutable juce::CriticalSection lockMutex_;
     std::set<juce::String> lockedParams_;
     juce::String userPresetName_;
+    juce::ValueTree lastLoadedState_;
+    juce::ValueTree clipboardState_;
+    suite::ExtendedSettings extendedSettings_;
+    mutable suite::TripleBuffer<suite::RtSettings> rtSettings_;
+    suite::MtsEspClient mtsClient_;
+    suite::PatchBankManager patchManager_;
+    juce::File userBanksRoot_;
     // Host automation can call parameterValueChanged on the audio thread, so both are atomic.
     std::atomic<bool> presetEdited_{ false };
     std::atomic<int> loading_{ 0 };

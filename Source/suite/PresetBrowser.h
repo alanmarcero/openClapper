@@ -24,6 +24,8 @@ public:
     void reload();
     void selectPreset(const juce::String& name, bool factory);
     void setSearchText(const juce::String& text);
+    void setFavoritesOnly(bool only);
+    [[nodiscard]] bool favoritesOnly() const noexcept { return favsOnly_.getToggleState(); }
 
     std::function<void(int factoryIndex)> onFactoryPreset;
     std::function<void(const juce::String& name)> onUserPreset;
@@ -64,6 +66,7 @@ private:
     std::vector<PresetEntry> visible_;
     SuitePalette palette_;
     juce::TextEditor search_, name_;
+    juce::TextButton favsOnly_{ "Favs" };
     juce::TextButton save_{ "Save" }, rename_{ "Rename" }, remove_{ "Delete" };
     juce::ListBox list_{ "Presets", this };
     int selectedRow_ = -1;

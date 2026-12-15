@@ -71,6 +71,7 @@ struct EngineSettings {
     int chokeGroup = 0;
     int rollDivision = 0;
     int rollHits = 4;
+    bool zeroLatency = false;
 };
 
 class ClapEngine {
@@ -79,6 +80,9 @@ public:
 
     void prepare(double sampleRate);
     void reset() noexcept;
+    void panic() noexcept;
+    void allNotesOff(const EngineSettings& settings) noexcept;
+    void setSustain(bool down, const EngineSettings& settings) noexcept;
 
     void process(
         const EngineSettings& settings,
@@ -119,6 +123,7 @@ private:
         uint64_t triggerOrder = 0;
         int note = 69, channel = 1, chokeGroup = 0;
         int auditionSamples = 0;
+        bool sustained = false;
     };
 
     struct Roll {
@@ -160,6 +165,7 @@ private:
     // Performance CCs
     float ccVolume_ = 1.0f;
     float ccBrightness_ = 1.0f;
+    bool sustainDown_ = false;
 
     // Metrics for GUI animation
     float currentPeak_ = 0.0f;

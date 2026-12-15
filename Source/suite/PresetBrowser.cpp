@@ -54,6 +54,12 @@ PresetBrowser::PresetBrowser(UserPresetStore& store, std::vector<juce::String> f
     search_.onTextChange = [this] { applyFilter(); };
     addAndMakeVisible(search_);
 
+    favsOnly_.setTitle("Favorites only");
+    favsOnly_.setTooltip("Show only favorite presets.");
+    favsOnly_.setClickingTogglesState(true);
+    favsOnly_.onClick = [this] { applyFilter(); };
+    addAndMakeVisible(favsOnly_);
+
     name_.setName("Preset name");
     name_.setTitle("Preset name");
     name_.setTooltip("Name used when saving or renaming a user preset.");
@@ -189,6 +195,11 @@ void PresetBrowser::setSearchText(const juce::String& text) {
     applyFilter();
 }
 
+void PresetBrowser::setFavoritesOnly(bool only) {
+    favsOnly_.setToggleState(only, juce::dontSendNotification);
+    applyFilter();
+}
+
 juce::String PresetBrowser::rowName(int index) const {
     if (index < 0 || index >= visibleCount()) return {};
     return visible_[static_cast<size_t>(index)].name;
@@ -206,8 +217,11 @@ void PresetBrowser::paint(juce::Graphics& g) {
 
 void PresetBrowser::resized() {
     auto area = getLocalBounds().reduced(12, 10);
-    area.removeFromTop(28);
-    search_.setBounds(area.removeFromTop(32));
+    area.removeFromTop(26);
+    auto searchRow = area.removeFromTop(36);
+    favsOnly_.setBounds(searchRow.removeFromRight(64));
+    searchRow.removeFromRight(6);
+    search_.setBounds(searchRow.reduced(0, 2));
     area.removeFromTop(8);
     auto footer = area.removeFromBottom(76);
     name_.setBounds(footer.removeFromTop(32));
@@ -222,9 +236,12 @@ void PresetBrowser::resized() {
 void PresetBrowser::applyFilter() {
     disarm();
     const auto query = search_.getText().trim();
+    const bool onlyFavs = favsOnly_.getToggleState();
     visible_.clear();
-    for (const auto& entry : all_)
+    for (const auto& entry : all_) {
+        if (onlyFavs && !entry.favorite) continue;
         if (query.isEmpty() || entry.name.containsIgnoreCase(query)) visible_.push_back(entry);
+    }
     selectedRow_ = -1;
     list_.updateContent();
     list_.repaint();
@@ -246,7 +263,8 @@ void PresetBrowser::choose(int row, bool favoriteOnly) {
         store_.setFavorite(entry.name, entry.factory, entry.favorite);
         for (auto& stored : all_)
             if (stored.factory == entry.factory && stored.name == entry.name) stored.favorite = entry.favorite;
-        list_.updateContent();
+        if (favsOnly_.getToggleState()) applyFilter();
+        else list_.updateContent();
         return;
     }
     selectedRow_ = row;

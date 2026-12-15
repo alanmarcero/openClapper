@@ -14,6 +14,7 @@ option(OC_BUILD_PLUGIN "Build the plugin" ON)
 option(OC_BUILD_TESTS "Build the unit tests" ON)
 
 include(FetchContent)
+include(${CMAKE_CURRENT_LIST_DIR}/cmake/OpenAMSuite.cmake)
 
 add_library(openclapper_core STATIC
     Source/Core/ClapSynth.cpp
@@ -84,6 +85,11 @@ if(OC_BUILD_PLUGIN)
             juce::juce_recommended_config_flags
             juce::juce_recommended_lto_flags
             juce::juce_recommended_warning_flags)
+
+    openam_configure_audio_drivers(OpenClapper)
+    openam_attach_low_latency_standalone(OpenClapper "${CMAKE_CURRENT_SOURCE_DIR}/Source/suite/LowLatencyStandaloneApp.cpp")
+    openam_add_clap_target(OpenClapper "com.alanmarcero.openclapper" instrument drum synthesizer)
+    openam_sign_macos_bundles(OpenClapper)
 endif()
 
 if(OC_BUILD_TESTS)

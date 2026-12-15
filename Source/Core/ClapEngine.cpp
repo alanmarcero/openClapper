@@ -43,8 +43,10 @@ void ClapEngine::reset() noexcept {
     for (auto& voice : voices_) {
         voice.synth.reset();
         voice.triggerOrder = 0;
+        voice.sustained = false;
     }
     rolls_ = {};
+    sustainDown_ = false;
     fallbackPpq_ = 0.0;
     hasTransportPosition_ = false;
     pendingTrigger_ = false;
@@ -70,6 +72,59 @@ void ClapEngine::reset() noexcept {
     currentClapProgress_ = 1.0f;
     ccVolume_ = 1.0f;
     ccBrightness_ = 1.0f;
+}
+
+void ClapEngine::panic() noexcept {
+    for (auto& voice : voices_) {
+        voice.synth.reset();
+        voice.triggerOrder = 0;
+        voice.sustained = false;
+    }
+    rolls_ = {};
+    sustainDown_ = false;
+    pendingTrigger_ = false;
+    voiceOrderCounter_ = 0;
+    reversePlayHead_ = -1;
+    reverseDuration_ = 0;
+    isReversing_ = false;
+    std::fill(echoBufferL_.begin(), echoBufferL_.end(), 0.0f);
+    std::fill(echoBufferR_.begin(), echoBufferR_.end(), 0.0f);
+    echoWriteIndex_ = 0;
+    componentDelay_ = {};
+    componentDelayPos_ = 0;
+    reverb_.reset();
+    distL_.reset();
+    distR_.reset();
+    eq_.reset();
+    compressor_.reset();
+    limiter_.reset();
+    currentPeak_ = 0.0f;
+    currentLimiterGain_ = 1.0f;
+    currentClapProgress_ = 1.0f;
+}
+
+void ClapEngine::allNotesOff(const EngineSettings& settings) noexcept {
+    rolls_ = {};
+    sustainDown_ = false;
+    for (auto& voice : voices_) {
+        voice.sustained = false;
+        if (!voice.synth.isPlaying()) continue;
+        if (settings.synth.ampEnabled)
+            voice.synth.noteOff(settings.synth);
+        else
+            voice.synth.reset();
+    }
+}
+
+void ClapEngine::setSustain(bool down, const EngineSettings& settings) noexcept {
+    sustainDown_ = down;
+    if (down) return;
+    for (auto& voice : voices_) {
+        if (!voice.sustained) continue;
+        voice.sustained = false;
+        if (voice.synth.isPlaying())
+            voice.synth.noteOff(settings.synth);
+    }
 }
 
 void ClapEngine::triggerClap(
@@ -124,6 +179,7 @@ void ClapEngine::triggerClap(
     voice.auditionSamples = reverseCue ? static_cast<int>(sampleRate_ * 0.15) : 0;
     voice.note = midiNote;
     voice.chokeGroup = settings.chokeGroup;
+    voice.sustained = false;
     voice.triggerOrder = ++voiceOrderCounter_;
     lastTriggeredVoice_ = voiceIndex;
 }
@@ -151,9 +207,14 @@ void ClapEngine::handleMidi(const EngineSettings& settings, const Transport& tra
     if (transport.ppqPosition) fallbackPpq_ = *transport.ppqPosition;
     hasTransportPosition_ = transport.ppqPosition.has_value();
     if (trigger.noteOff) {
-        for (auto& voice : voices_)
-            if (voice.note == trigger.noteNumber && voice.channel == trigger.channel)
-                voice.synth.noteOff(settings.synth);
+        for (auto& voice : voices_) {
+            if (voice.note == trigger.noteNumber && voice.channel == trigger.channel) {
+                if (sustainDown_ && settings.synth.ampEnabled)
+                    voice.sustained = true;
+                else
+                    voice.synth.noteOff(settings.synth);
+            }
+        }
         for (auto& roll : rolls_)
             if (roll.trigger.noteNumber == trigger.noteNumber && roll.trigger.channel == trigger.channel)
                 roll.remaining = 0;
@@ -211,29 +272,14 @@ void ClapEngine::process(
             ccVolume_ = static_cast<float>(cc.value) / 127.0f;
         } else if (cc.controller == 74 && settings.useLegacyCcBrightness) {
             ccBrightness_ = static_cast<float>(cc.value) / 127.0f;
-        } else if (cc.controller == 120 || cc.controller == 123) {
-            for (auto& voice : voices_) {
-                voice.synth.reset();
-                voice.triggerOrder = 0;
-            }
-            rolls_ = {};
-            pendingTrigger_ = false;
-            voiceOrderCounter_ = 0;
-            reversePlayHead_ = -1;
-            reverseDuration_ = 0;
-            isReversing_ = false;
-            std::fill(echoBufferL_.begin(), echoBufferL_.end(), 0.0f);
-            std::fill(echoBufferR_.begin(), echoBufferR_.end(), 0.0f);
-            echoWriteIndex_ = 0;
-            reverb_.reset();
-            distL_.reset();
-            distR_.reset();
-            eq_.reset();
-            compressor_.reset();
-            limiter_.reset();
+        } else if (cc.controller == 120) {
+            panic();
+        } else if (cc.controller == 123) {
+            allNotesOff(settings);
         } else if (cc.controller == 121) {
             ccVolume_ = 1.0f;
             ccBrightness_ = 1.0f;
+            setSustain(false, settings);
         }
     }
 
@@ -378,14 +424,17 @@ void ClapEngine::process(
         compressor_.process(sL, sR, settings.effects.compressor);
 
         // Dynamics: Brickwall Limiter
-        limiter_.process(sL, sR, settings.effects.limiter);
+        if (settings.zeroLatency)
+            limiter_.processZeroLatency(sL, sR, settings.effects.limiter);
+        else
+            limiter_.process(sL, sR, settings.effects.limiter);
         blockLimiterGain = std::min(blockLimiterGain, limiter_.gain());
 
         // Apply master gain
         sL *= masterGain;
         sR *= masterGain;
 
-        const auto delayedComponents = componentDelay_[componentDelayPos_];
+        const auto delayedComponents = settings.zeroLatency ? components : componentDelay_[componentDelayPos_];
         componentDelay_[componentDelayPos_] = components;
         componentDelayPos_ = (componentDelayPos_ + 1) % componentDelay_.size();
 
