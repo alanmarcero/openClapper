@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../suite/LastSessionState.h"
 #include "../suite/MidiCcMapping.h"
 
 #include "ClapEngine.h"
@@ -143,4 +144,5 @@ private:
     suite::ParameterUndo undo_;
     suite::AbSlots ab_;
     suite::UserPresetStore userPresets_{ suite::UserPresetStore::defaultDirectory("openClapper") };
+    suite::LastSessionState lastSession_{ *this, "openClapper" };
 };

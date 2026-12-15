@@ -31,12 +31,14 @@ OpenClapperProcessor::OpenClapperProcessor()
     undo_.clear();
     ab_.setBoth(captureSoundState());
     setLatencySamples(openclapper::core::ClapEngine::kLatencySamples);
+    lastSession_.initialize();
     if (juce::MessageManager::getInstanceWithoutCreating() != nullptr) startTimerHz(30);
 }
 
 OpenClapperProcessor::~OpenClapperProcessor() {
     stopTimer();
     cancelPendingUpdate();
+    lastSession_.shutdown();
     std::ranges::for_each(getParameters(), [this](juce::AudioProcessorParameter* parameter) { parameter->removeListener(this); });
 }
 
@@ -272,6 +274,8 @@ void OpenClapperProcessor::selectPreset(int index) {
             if (auto* parameter = parameters.getParameter(openclapper::params::kPreset))
                 parameter->setValueNotifyingHost(parameter->convertTo0to1(static_cast<float>(index)));
     });
+    updateHostDisplay(ChangeDetails().withProgramChanged(true).withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 bool OpenClapperProcessor::isParamLocked(const juce::String& id) const {
@@ -286,6 +290,7 @@ void OpenClapperProcessor::setParamLocked(const juce::String& id, bool locked) {
         if (!locked) lockedParams_.erase(id);
     }
     syncLocksToState();
+    lastSession_.markDirty();
 }
 
 juce::StringArray OpenClapperProcessor::lockedParameterIds() const {
@@ -463,9 +468,15 @@ void OpenClapperProcessor::getStateInformation(juce::MemoryBlock& destData) {
 }
 
 void OpenClapperProcessor::setStateInformation(const void* data, int sizeInBytes) {
+    if (lastSession_.shouldIgnoreIncomingState()) return;
     std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
-    if (xmlState != nullptr && xmlState->hasTagName(parameters.state.getType()))
-        applySoundTree(juce::ValueTree::fromXml(*xmlState), ApplyKind::session);
+    if (xmlState != nullptr && xmlState->hasTagName(parameters.state.getType())) {
+        {
+            auto suppressDirty = lastSession_.suppressMarkingDirty();
+            applySoundTree(juce::ValueTree::fromXml(*xmlState), ApplyKind::session);
+        }
+        lastSession_.onExternalStateRestored();
+    }
 }
 
 void OpenClapperProcessor::setUserPresetName(juce::String name) {
@@ -489,8 +500,10 @@ juce::String OpenClapperProcessor::presetName() const {
 
 void OpenClapperProcessor::setEditorSize(int width, int height) noexcept {
     if (width > 0 && height > 0) {
-        editorWidth_ = width;
-        editorHeight_ = height;
+        const int prevW = editorWidth_.exchange(width);
+        const int prevH = editorHeight_.exchange(height);
+        if (getActiveEditor() != nullptr && ((prevW > 0 && prevW != width) || (prevH > 0 && prevH != height)))
+            lastSession_.markDirty();
     }
 }
 
@@ -502,6 +515,8 @@ void OpenClapperProcessor::toggleAb() {
     applySoundTree(ab_.slot(ab_.editingB()), ApplyKind::slot);
     undo_.resume();
     undo_.selectHistory(ab_.editingB());
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenClapperProcessor::copyAbAToB() {
@@ -512,6 +527,8 @@ void OpenClapperProcessor::copyAbAToB() {
     if (ab_.editingB()) applySoundTree(ab_.slot(true), ApplyKind::slot);
     undo_.resume();
     undo_.clearHistory(true);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenClapperProcessor::copyAbBToA() {
@@ -522,6 +539,8 @@ void OpenClapperProcessor::copyAbBToA() {
     if (!ab_.editingB()) applySoundTree(ab_.slot(false), ApplyKind::slot);
     undo_.resume();
     undo_.clearHistory(false);
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 void OpenClapperProcessor::loadUserPreset(const juce::String& name) {
@@ -535,6 +554,8 @@ void OpenClapperProcessor::loadUserPreset(const juce::String& name) {
         setUserPresetName(suite::UserPresetStore::sanitise(name));
         presetEdited_ = false;
     });
+    updateHostDisplay(ChangeDetails().withNonParameterStateChanged(true));
+    lastSession_.markDirty();
 }
 
 bool OpenClapperProcessor::saveUserPreset(const juce::String& name) {
