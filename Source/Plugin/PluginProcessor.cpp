@@ -246,11 +246,13 @@ void OpenClapperProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         if (end <= start) return;
         std::array<float*, 2> main{buffer.getWritePointer(0, start), buffer.getWritePointer(1, start)};
         std::array<float*, 8> components{};
-        for (int bus = 1; bus < getBusCount(false); ++bus) {
+        for (int bus = 1; bus < getBusCount(false) && bus <= 4; ++bus) {
             if (!getBus(false, bus)->isEnabled()) continue;
-            for (int channel = 0; channel < 2; ++channel)
-                components[static_cast<size_t>((bus - 1) * 2 + channel)] = buffer.getWritePointer(
-                    getChannelIndexInProcessBlockBuffer(false, bus, channel), start);
+            for (int channel = 0; channel < 2; ++channel) {
+                const int idx = getChannelIndexInProcessBlockBuffer(false, bus, channel);
+                if (idx >= 0 && idx < numChannels)
+                    components[static_cast<size_t>((bus - 1) * 2 + channel)] = buffer.getWritePointer(idx, start);
+            }
         }
         engine_.process(settings, eventTransport(start), {}, main.data(), 2, end - start, {}, components);
         blockPeak = std::max(blockPeak, engine_.currentPeak());
@@ -390,7 +392,13 @@ void OpenClapperProcessor::selectPreset(int index) {
         selectedPreset_ = index;
         setUserPresetName({});
         ++loading_;
-        openclapper::presets::apply(presets[static_cast<size_t>(index)], parameters, lockedParameterIds());
+        auto lockedIds = lockedParameterIds();
+        if (extendedSettings_.rt.lockMasterSection) {
+            lockedIds.addIfNotAlreadyThere(openclapper::params::kOutputGain);
+            lockedIds.addIfNotAlreadyThere(openclapper::params::kLimiterEnabled);
+            lockedIds.addIfNotAlreadyThere(openclapper::params::kLimiterCeiling);
+        }
+        openclapper::presets::apply(presets[static_cast<size_t>(index)], parameters, lockedIds);
         --loading_;
         presetEdited_ = false;
         currentProgram_ = index;
@@ -479,6 +487,17 @@ void OpenClapperProcessor::applyParameterChildren(const juce::ValueTree& tree, c
 void OpenClapperProcessor::applySoundTree(const juce::ValueTree& incoming, ApplyKind kind) {
     undo_.suspend();
     ++loading_;
+    const bool prevLock = extendedSettings_.rt.lockMasterSection;
+    const float prevDb = extendedSettings_.rt.masterVolumeDb;
+    const int prevLimMode = extendedSettings_.rt.limiterMode;
+    const float prevLimCeil = extendedSettings_.rt.limiterCeilingDb;
+    const float prevOut = prevLock && parameters.getParameter(openclapper::params::kOutputGain)
+        ? parameters.getParameter(openclapper::params::kOutputGain)->getValue() : 0.0f;
+    const float prevLimOn = prevLock && parameters.getParameter(openclapper::params::kLimiterEnabled)
+        ? parameters.getParameter(openclapper::params::kLimiterEnabled)->getValue() : 0.0f;
+    const float prevCeil = prevLock && parameters.getParameter(openclapper::params::kLimiterCeiling)
+        ? parameters.getParameter(openclapper::params::kLimiterCeiling)->getValue() : 0.0f;
+
     auto state = incoming.createCopy();
     if (kind == ApplyKind::session) {
         midiCc.restoreState(state);
@@ -486,6 +505,12 @@ void OpenClapperProcessor::applySoundTree(const juce::ValueTree& incoming, Apply
             if (auto extXml = extTree.createXml()) {
                 suite::ExtendedSettings restored;
                 restored.fromXml(extXml.get());
+                if (prevLock) {
+                    restored.rt.lockMasterSection = true;
+                    restored.rt.masterVolumeDb = prevDb;
+                    restored.rt.limiterMode = prevLimMode;
+                    restored.rt.limiterCeilingDb = prevLimCeil;
+                }
                 extendedSettings_ = restored;
                 rtSettings_.publish(extendedSettings_.rt);
                 syncLatencyIfNeeded();
@@ -510,6 +535,11 @@ void OpenClapperProcessor::applySoundTree(const juce::ValueTree& incoming, Apply
     state.removeProperty("editor_width", nullptr);
     state.removeProperty("editor_height", nullptr);
     parameters.replaceState(state);
+    if (prevLock && kind == ApplyKind::session) {
+        if (auto* p = parameters.getParameter(openclapper::params::kOutputGain)) p->setValueNotifyingHost(prevOut);
+        if (auto* p = parameters.getParameter(openclapper::params::kLimiterEnabled)) p->setValueNotifyingHost(prevLimOn);
+        if (auto* p = parameters.getParameter(openclapper::params::kLimiterCeiling)) p->setValueNotifyingHost(prevCeil);
+    }
     if (hadWav) {
         auto* wavStream = new juce::MemoryInputStream(wavBlock, false);
         juce::WavAudioFormat format;
@@ -695,7 +725,13 @@ void OpenClapperProcessor::loadUserPreset(const juce::String& name) {
     if (!tree) return;
     undo_.group("User preset", [&] {
         ++loading_;
-        applyParameterChildren(*tree, lockedParameterIds());
+        auto lockedIds = lockedParameterIds();
+        if (extendedSettings_.rt.lockMasterSection) {
+            lockedIds.addIfNotAlreadyThere(openclapper::params::kOutputGain);
+            lockedIds.addIfNotAlreadyThere(openclapper::params::kLimiterEnabled);
+            lockedIds.addIfNotAlreadyThere(openclapper::params::kLimiterCeiling);
+        }
+        applyParameterChildren(*tree, lockedIds);
         --loading_;
         selectedPreset_ = -1;
         setUserPresetName(suite::UserPresetStore::sanitise(name));
@@ -809,6 +845,7 @@ juce::AudioBuffer<float> OpenClapperProcessor::renderHitBuffer(double& sampleRat
 bool OpenClapperProcessor::writeWavFile(const juce::File& destination, const juce::AudioBuffer<float>& buffer, double sampleRate) const {
     if (destination == juce::File()) return false;
     destination.getParentDirectory().createDirectory();
+    if (destination.existsAsFile()) destination.deleteFile();
     juce::WavAudioFormat format;
     std::unique_ptr<juce::OutputStream> stream(destination.createOutputStream());
     if (stream == nullptr) return false;
@@ -1052,6 +1089,11 @@ void OpenClapperProcessor::initDefaultPatch() {
             auto* ranged = dynamic_cast<juce::RangedAudioParameter*>(p);
             if (ranged == nullptr) continue;
             if (isParamLocked(ranged->paramID)) continue;
+            if (extendedSettings_.rt.lockMasterSection
+                && (ranged->paramID == openclapper::params::kOutputGain
+                    || ranged->paramID == openclapper::params::kLimiterEnabled
+                    || ranged->paramID == openclapper::params::kLimiterCeiling))
+                continue;
             if (ranged->paramID == openclapper::params::kPreset || ranged->paramID == openclapper::params::kLockIn) continue;
             ranged->setValueNotifyingHost(ranged->getDefaultValue());
         }
