@@ -1,5 +1,10 @@
 # Changelog
 
+## v3.13.0
+
+- Adds zero-latency mode, CLAP plugin format, extended settings, patch library, and MIDI fixes.
+- Preserves locked master section across state/preset recall, guards aux bus bounds, fixes temp WAV overwrite, and fixes Linux standalone config path.
+
 ## v3.12.9
 
 - Unifies parameter locking across all parameters under a single Right/Alt-click `Lock Param` menu item (checked when enabled) and removes separate lock icons and section locks.
