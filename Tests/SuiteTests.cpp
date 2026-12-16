@@ -651,3 +651,43 @@ TEST_CASE("Favorites-only filter in PresetBrowser and PatchBankManager CRUD work
     CHECK(rawValue(processor, openclapper::params::kToneDecay) == Catch::Approx(decay1));
     directory.deleteRecursively();
 }
+
+TEST_CASE("lockMasterSection preserves master output and limiter across state restore and presets", "[plugin][suite][masterlock]") {
+    OpenClapperProcessor src;
+    gesture(src, openclapper::params::kOutputGain, 3.0f);
+    gesture(src, openclapper::params::kLimiterEnabled, 0.0f);
+    gesture(src, openclapper::params::kLimiterCeiling, -0.2f);
+    auto extSrc = src.extendedSettings();
+    extSrc.rt.lockMasterSection = false;
+    extSrc.rt.masterVolumeDb = 1.5f;
+    extSrc.rt.limiterMode = 0;
+    extSrc.rt.limiterCeilingDb = -0.1f;
+    src.applyExtendedSettings(extSrc);
+    juce::MemoryBlock state;
+    src.getStateInformation(state);
+
+    OpenClapperProcessor dst;
+    gesture(dst, openclapper::params::kOutputGain, -6.0f);
+    gesture(dst, openclapper::params::kLimiterEnabled, 1.0f);
+    gesture(dst, openclapper::params::kLimiterCeiling, -2.5f);
+    auto extDst = dst.extendedSettings();
+    extDst.rt.lockMasterSection = true;
+    extDst.rt.masterVolumeDb = -4.5f;
+    extDst.rt.limiterMode = 2;
+    extDst.rt.limiterCeilingDb = -1.8f;
+    dst.applyExtendedSettings(extDst);
+
+    dst.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    REQUIRE(dst.extendedSettings().rt.lockMasterSection);
+    REQUIRE(dst.extendedSettings().rt.masterVolumeDb == Catch::Approx(-4.5f));
+    REQUIRE(dst.extendedSettings().rt.limiterMode == 2);
+    REQUIRE(dst.extendedSettings().rt.limiterCeilingDb == Catch::Approx(-1.8f));
+    REQUIRE(rawValue(dst, openclapper::params::kOutputGain) == Catch::Approx(-6.0f));
+    REQUIRE(rawValue(dst, openclapper::params::kLimiterEnabled) == Catch::Approx(1.0f));
+    REQUIRE(rawValue(dst, openclapper::params::kLimiterCeiling) == Catch::Approx(-2.5f));
+
+    dst.selectPreset(4);
+    REQUIRE(rawValue(dst, openclapper::params::kOutputGain) == Catch::Approx(-6.0f));
+    REQUIRE(rawValue(dst, openclapper::params::kLimiterEnabled) == Catch::Approx(1.0f));
+    REQUIRE(rawValue(dst, openclapper::params::kLimiterCeiling) == Catch::Approx(-2.5f));
+}
