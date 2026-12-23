@@ -8,7 +8,7 @@ Pitched, four-layer clap synthesizer instrument plugin. Combines a multi-hand pr
 
 ## Features and controls
 
-openClapper is an 8-voice polyphonic drum synthesizer that reports 64 samples of latency from its lookahead brickwall limiter. The interface is organized into four pages: Clap, Layers, Effects, and MIDI.
+openClapper is an 8-voice polyphonic drum synthesizer that reports 64 samples of latency from its lookahead brickwall limiter (or 0 samples when Zero-Latency mode is enabled in Setup). The interface is organized into four pages: Clap, Layers, Effects, and MIDI.
 
 | Section | Controls and behavior |
 | --- | --- |
@@ -25,7 +25,7 @@ Additional workflow and routing features:
 - Multi-output bus layout provides the main stereo Output plus four auxiliary stereo buses (Body, Noise, Transient, Pre-clap) tapped before shared effects and stereo width.
 - Lock in renders the current clap hit into an internal buffer and plays back that frozen sample until toggled off.
 - Drag WAV exports the current clap directly into a DAW track or folder. Audition A4 previews the sound from any page.
-- 56 read-only factory presets span six styles (16 Uplifting, plus 8 each in Rolling, Progressive, Psy, Tech, and Classic). User presets save, rename, delete, search, and favorite under `~/Documents/Alan Marcero/openClapper/Presets`.
+- 56 read-only factory presets span six styles (16 Uplifting, plus 8 each in Rolling, Progressive, Psy, Tech, and Classic), alongside a Patch Library browser and Setup / Extended Settings. User presets save, rename, delete, search, and favorite under `~/Documents/Alan Marcero/openClapper/Presets`.
 - Undo/Redo (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z) and A/B compare slots with copy actions.
 - Right-click (or Alt-click) any parameter control to assign MIDI CC 0-127, open the Value submenu, or toggle Lock Param across preset loads. Default MIDI CCs remain supported when unmapped: CC 7 (master volume), CC 74 (noise brightness), CC 120 (all sound off), CC 121 (reset controllers), and CC 123 (all notes off).
 - Fixed-aspect resizable editor window with session-saved scale and beat-synced hand indicator.
@@ -50,11 +50,11 @@ MIDI and envelope view:
 
 | Platform | Target formats |
 | --- | --- |
-| macOS | VST3, AU, LV2, Standalone |
-| Windows | VST3, LV2, Standalone |
-| Linux | VST3, LV2, Standalone |
+| macOS | VST3, AU, CLAP, LV2, Standalone |
+| Windows | VST3, CLAP, LV2, Standalone |
+| Linux | VST3, CLAP, LV2, Standalone |
 
-Beta status: all plugins in this collection are in beta and may change substantially between releases. Prebuilt GitHub releases currently ship Windows x64 binaries (`openClapper-Windows.zip` with VST3, LV2, and Standalone). Prebuilt macOS and Linux packages are not kept up to date yet; build from source on those platforms if needed.
+Beta status: all plugins in this collection are in beta and may change substantially between releases. Prebuilt GitHub releases currently ship Windows x64 binaries (`openClapper-Windows.zip` with VST3, CLAP, LV2, and Standalone). Prebuilt macOS and Linux packages are not kept up to date yet; build from source on those platforms if needed.
 
 ## Build from source
 
