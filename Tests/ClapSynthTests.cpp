@@ -654,7 +654,8 @@ TEST_CASE("True Velvet noise maintains jittered grid regularity and flat spectru
         settings.ampSustain = 1.0f;
         settings.impactPunch = 0.0f;
         settings.noiseHPF = 10.0f;
-        settings.noiseLPF = static_cast<float>(rate * 0.47);
+        // The same band at both rates. The level per Hz stays the same, so a band that grows with the rate gets louder.
+        settings.noiseLPF = 20000.0f;
         settings.noiseLevel = 1.0f;
         synth.trigger(settings, 69, 1.0f);
 
