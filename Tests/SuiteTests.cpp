@@ -294,6 +294,35 @@ TEST_CASE("Clicking a browser row loads factory and user presets", "[plugin][sui
     directory.deleteRecursively();
 }
 
+TEST_CASE("A dragged WAV and a locked hit with zero latency start on the hit", "[plugin][suite][latency]") {
+    const auto directory = tempDirectory("wav-start");
+    OpenClapperProcessor processor;
+    const auto file = processor.renderHitWav(directory.getChildFile("hit.wav"));
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+    REQUIRE(reader != nullptr);
+    juce::AudioBuffer<float> wav(2, static_cast<int>(reader->lengthInSamples));
+    reader->read(&wav, 0, wav.getNumSamples(), 0, true, true);
+    CHECK(wav.getMagnitude(0, 0, 64) > 1.0e-3f);
+    reader.reset();
+    directory.deleteRecursively();
+
+    auto settings = processor.extendedSettings();
+    settings.rt.zeroLatencyMode = true;
+    processor.applyExtendedSettings(settings);
+    processor.prepareToPlay(48000.0, 512);
+    processor.parameters.getParameter(openclapper::params::kLockIn)->setValueNotifyingHost(1.0f);
+    processor.serviceLockIn();
+    REQUIRE(processor.isClapLockedIn());
+    juce::AudioBuffer<float> block(2, 512);
+    block.clear();
+    juce::MidiBuffer note;
+    note.addEvent(juce::MidiMessage::noteOn(1, 69, 1.0f), 0);
+    processor.processBlock(block, note);
+    CHECK(block.getMagnitude(0, 0, 64) > 1.0e-3f);
+}
+
 TEST_CASE("Dragging a hit writes a WAV of the current sound", "[plugin][suite]") {
     const auto directory = tempDirectory("wav");
     OpenClapperProcessor processor;
