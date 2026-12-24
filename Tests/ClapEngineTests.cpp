@@ -206,3 +206,35 @@ TEST_CASE("A driven clap does not sit off centre or explode", "[core][engine][qu
     REQUIRE(peak > 0.02f);
     REQUIRE(std::abs(mean) < 2.0e-4);
 }
+
+TEST_CASE("A reversed clap ends on the beat it swells into", "[core][engine][reverse]") {
+    const auto render = [](ReverseSyncMode mode) {
+        ClapEngine engine;
+        engine.prepare(48000.0);
+        EngineSettings settings;
+        settings.synth.noiseDecayMs = 30.0f;
+        settings.synth.toneDecayMs = 20.0f;
+        settings.zeroLatency = true;
+        settings.effects.distMix = 0.0f;
+        settings.effects.reverbMix = 0.0f;
+        settings.effects.compressor.mix = 0.0f;
+        settings.effects.limiter.enabled = false;
+        settings.effects.reverseMode = mode;
+        settings.effects.reverseMix = 1.0f;
+        Transport transport;
+        transport.bpm = 138.0;
+        transport.ppqPosition = 0.0;
+        const MidiTrigger trigger{};
+        std::vector<float> left(24000, 0.0f), right(24000, 0.0f);
+        float* channels[]{ left.data(), right.data() };
+        engine.process(settings, transport, std::span(&trigger, 1), channels, 2, 24000);
+        return left;
+    };
+    const auto reversed = render(ReverseSyncMode::BeatEnd);
+    const auto forward = render(ReverseSyncMode::Off);
+    int lastReversed = 0;
+    for (int index = 0; index < static_cast<int>(reversed.size()); ++index)
+        if (std::abs(reversed[static_cast<size_t>(index)] - forward[static_cast<size_t>(index)]) > 1.0e-6f) lastReversed = index;
+    const double beatSample = 48000.0 * 60.0 / 138.0;
+    CHECK(std::abs(lastReversed - beatSample) < 48.0);
+}
