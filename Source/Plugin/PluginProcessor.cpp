@@ -864,7 +864,9 @@ bool OpenClapperProcessor::writeWavFile(const juce::File& destination, const juc
         .withSampleRate(sampleRate)
         .withNumChannels(2)
         .withBitsPerSample(24));
-    return writer != nullptr && writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples());
+    // Each render starts with the limiter delay. Skip it, so that the file starts on the hit.
+    const int start = std::min(openclapper::core::ClapEngine::kLatencySamples, buffer.getNumSamples());
+    return writer != nullptr && writer->writeFromAudioSampleBuffer(buffer, start, buffer.getNumSamples() - start);
 }
 
 bool OpenClapperProcessor::playFrozen(juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi,
@@ -891,6 +893,8 @@ bool OpenClapperProcessor::playFrozen(juce::AudioBuffer<float>& buffer, const ju
     const float* right = frozen->audio.getReadPointer(1);
     const double hostRate = getSampleRate() > 0.0 ? getSampleRate() : frozen->sampleRate;
     const double step = frozen->sampleRate / hostRate;
+    // The render holds the limiter delay. Skip the part of it that the host does not compensate.
+    const double start = openclapper::core::ClapEngine::kLatencySamples - getLatencySamples() * step;
     double position = freezePlayhead_.load();
     int restart = auditionPending_.exchange(false) ? 0 : -1;
     for (const auto meta : midi) {
@@ -919,7 +923,7 @@ bool OpenClapperProcessor::playFrozen(juce::AudioBuffer<float>& buffer, const ju
     renderMidiCcSpans(midi, buffer.getNumSamples(), midiCc, [&](int start, int length) {
         const float gain = juce::Decibels::decibelsToGain(midiCc.valueFor(rawGain) - rawGain->load(std::memory_order_relaxed));
         for (int i = start; i < start + length; ++i) {
-            if (i == restart) position = 0.0;
+            if (i == restart) position = start;
             float sampleL = 0.0f;
             float sampleR = 0.0f;
             if (position >= 0.0 && position < static_cast<double>(frames - 1)) {
