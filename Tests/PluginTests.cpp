@@ -1528,8 +1528,6 @@ TEST_CASE("Program 0 keeps its level at every sample rate", "[plugin][rate]") {
     const auto render = [](double rate) {
         OpenClapperProcessor processor;
         processor.setCurrentProgram(0);
-        // The drive's dry and wet paths add with a phase that changes with the rate. That is a separate issue.
-        processor.parameters.getParameter(openclapper::params::kDistMix)->setValueNotifyingHost(0.0f);
         processor.prepareToPlay(rate, 512);
         const int total = static_cast<int>(rate * 0.8);
         const int secondHit = static_cast<int>(rate * 0.4);

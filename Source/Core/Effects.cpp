@@ -104,6 +104,8 @@ void DistortionShaper::reset() noexcept {
     toneFilterState_ = 0.0f;
     dcX_ = 0.0;
     dcY_ = 0.0;
+    wetDelay_.fill(0.0f);
+    wetWrite_ = 0;
 }
 
 float DistortionShaper::processSample(
@@ -182,7 +184,9 @@ float DistortionShaper::processSample(
     float output = shaped * compGain;
 
     if (std::abs(tone) > 0.01f) {
-        const float alpha = std::clamp(std::abs(tone) * 0.5f, 0.01f, 0.9f);
+        // Scale the 48 kHz coefficient, so the corner stays at the same frequency.
+        const float alpha = 1.0f - std::pow(1.0f - std::clamp(std::abs(tone) * 0.5f, 0.01f, 0.9f),
+                                            static_cast<float>(48000.0 / std::max(1.0, sampleRate)));
         toneFilterState_ += alpha * (output - toneFilterState_);
         const float highBoost = output + (output - toneFilterState_) * (tone * 1.5f);
         output = tone < 0.0f ? toneFilterState_ : highBoost;
@@ -193,7 +197,15 @@ float DistortionShaper::processSample(
     const double blocked = outD - dcX_ + dcPole * dcY_;
     dcX_ = outD;
     dcY_ = blocked;
-    return static_cast<float>(blocked);
+    // Keep the oversampler's 48 kHz wet delay (3.15 samples) in seconds.
+    // Then the comb of the dry and wet mix does not move with the rate.
+    const float lag = std::min(30.0f, static_cast<float>(3.15 * std::max(0.0, sampleRate / 48000.0 - 1.0)));
+    const auto whole = static_cast<size_t>(lag);
+    wetDelay_[wetWrite_] = static_cast<float>(blocked);
+    const float newer = wetDelay_[(wetWrite_ + wetDelay_.size() - whole) % wetDelay_.size()];
+    const float older = wetDelay_[(wetWrite_ + wetDelay_.size() - whole - 1) % wetDelay_.size()];
+    wetWrite_ = (wetWrite_ + 1) % wetDelay_.size();
+    return newer + (lag - static_cast<float>(whole)) * (older - newer);
 }
 
 // ============================================================================

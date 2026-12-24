@@ -138,6 +138,8 @@ private:
     float toneFilterState_ = 0.0f;
     double dcX_ = 0.0;
     double dcY_ = 0.0;
+    std::array<float, 32> wetDelay_{};
+    size_t wetWrite_ = 0;
 };
 
 // ============================================================================
