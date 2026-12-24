@@ -1445,7 +1445,10 @@ TEST_CASE("OpenClapper restores and renders MIDI CC output gain at the event sam
     REQUIRE(expected.getMagnitude(0, offset) > 0.0f);
     REQUIRE(expected.getMagnitude(offset, blockSize - offset) > 0.0f);
     CHECK_THAT(actual.getMagnitude(0, offset), WithinAbs(expected.getMagnitude(0, offset), 1.0e-6f));
-    CHECK(actual.getMagnitude(offset, blockSize - offset) < expected.getMagnitude(offset, blockSize - offset) * 0.05f);
+    // The gain ramps for 5 ms (240 samples) after the event.
+    constexpr int ramp = 240;
+    CHECK(actual.getMagnitude(offset + ramp, blockSize - offset - ramp)
+          < expected.getMagnitude(offset + ramp, blockSize - offset - ramp) * 0.05f);
     CHECK_THAT(hostGain->load(), WithinAbs(hostValue, 1.0e-6f));
 
     mapped.getStateInformation(state);

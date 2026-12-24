@@ -268,3 +268,30 @@ TEST_CASE("A choked clap fades out instead of stopping in one sample", "[core][e
     CHECK(rms(4800, 4800 + 72) > 0.5 * before);
     CHECK(rms(4800 + 192, 4800 + 480) < 0.2 * before);
 }
+
+TEST_CASE("An output gain step ramps instead of jumping", "[core][engine][gain]") {
+    // Both engines play the same clap. One steps from 0 dB to +12 dB after 512 samples.
+    const float boost = std::pow(10.0f, 12.0f / 20.0f);
+    const auto render = [](float laterGainDb) {
+        ClapEngine engine;
+        engine.prepare(48000.0);
+        EngineSettings settings;
+        settings.effects.limiter.enabled = false;
+        const MidiTrigger trigger{};
+        Transport transport;
+        std::vector<float> left(2048), right(2048);
+        float* first[]{ left.data(), right.data() };
+        float* second[]{ left.data() + 512, right.data() + 512 };
+        engine.process(settings, transport, std::span(&trigger, 1), first, 2, 512);
+        settings.effects.outputGainDb = laterGainDb;
+        engine.process(settings, transport, {}, second, 2, 1536);
+        return left;
+    };
+    const auto steady = render(0.0f);
+    const auto stepped = render(12.0f);
+    REQUIRE(std::abs(steady[512]) > 1.0e-4f);
+    for (size_t i = 512; i < 520; ++i) CHECK(std::abs(stepped[i]) <= 1.1f * std::abs(steady[i]));
+    // The ramp from 1 to 3.98 ends after 716 samples.
+    REQUIRE(std::abs(steady[1400]) > 1.0e-4f);
+    for (size_t i = 1400; i < 1408; ++i) CHECK(std::abs(stepped[i] - steady[i] * boost) < 1.0e-5f);
+}
