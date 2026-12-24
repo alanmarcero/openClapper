@@ -894,7 +894,7 @@ bool OpenClapperProcessor::playFrozen(juce::AudioBuffer<float>& buffer, const ju
     const double hostRate = getSampleRate() > 0.0 ? getSampleRate() : frozen->sampleRate;
     const double step = frozen->sampleRate / hostRate;
     // The render holds the limiter delay. Skip the part of it that the host does not compensate.
-    const double start = openclapper::core::ClapEngine::kLatencySamples - getLatencySamples() * step;
+    const double delaySkip = openclapper::core::ClapEngine::kLatencySamples - getLatencySamples() * step;
     double position = freezePlayhead_.load();
     int restart = auditionPending_.exchange(false) ? 0 : -1;
     for (const auto meta : midi) {
@@ -923,7 +923,7 @@ bool OpenClapperProcessor::playFrozen(juce::AudioBuffer<float>& buffer, const ju
     renderMidiCcSpans(midi, buffer.getNumSamples(), midiCc, [&](int start, int length) {
         const float gain = juce::Decibels::decibelsToGain(midiCc.valueFor(rawGain) - rawGain->load(std::memory_order_relaxed));
         for (int i = start; i < start + length; ++i) {
-            if (i == restart) position = start;
+            if (i == restart) position = delaySkip;
             float sampleL = 0.0f;
             float sampleR = 0.0f;
             if (position >= 0.0 && position < static_cast<double>(frames - 1)) {
