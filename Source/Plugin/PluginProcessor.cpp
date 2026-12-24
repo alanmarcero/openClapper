@@ -146,7 +146,6 @@ double OpenClapperProcessor::getTailLengthSeconds() const {
         ? (value("amp_attack") + value("amp_decay") + value("amp_release")) / 1000.0 : 0.0;
     const double voiceTail = std::max(std::max(burstTailMs, mainTailMs) / 1000.0, adsrTail);
 
-    const double delayTail = value(openclapper::params::kEchoMix) > 0.001f ? 1.2 : 0.0;
     const double reverseTail = value(openclapper::params::kReverseMode) > 0.0f
         && value(openclapper::params::kReverseMix) > 0.0f
         ? 2.0
@@ -154,6 +153,8 @@ double OpenClapperProcessor::getTailLengthSeconds() const {
     const int division = std::clamp(static_cast<int>(value("roll_division")), 0, 4);
     const double reportedBpm = displayBpm.load(std::memory_order_relaxed);
     const double bpm = std::isfinite(reportedBpm) && reportedBpm > 0.0 ? reportedBpm : 138.0;
+    // The echo (0.35 feedback, 0.65 out) falls to -60 dB after 7.2 dotted-sixteenth repeats, at the tempo it clamps to.
+    const double delayTail = value(openclapper::params::kEchoMix) > 0.001f ? 7.2 * 0.375 * 60.0 / std::clamp(bpm, 40.0, 260.0) : 0.0;
     const double fillTail = std::max(0.0f, value("roll_hits") - 1.0f) * openclapper::core::kRollDivisionBeats[static_cast<size_t>(division)] * 60.0 / bpm;
     const double effectInputTail = fillTail + std::max(voiceTail, reverseTail) + delayTail;
 

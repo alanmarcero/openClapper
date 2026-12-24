@@ -1565,3 +1565,34 @@ TEST_CASE("Program 0 keeps its level at every sample rate", "[plugin][rate]") {
         }
     }
 }
+
+TEST_CASE("The reported tail covers the echo at the slowest tempo", "[plugin][tail]") {
+    struct Host : juce::AudioPlayHead {
+        PositionInfo position;
+        juce::Optional<PositionInfo> getPosition() const override { return position; }
+    } host;
+    host.position.setBpm(40.0);
+    OpenClapperProcessor processor;
+    processor.parameters.getParameter(openclapper::params::kEchoMix)->setValueNotifyingHost(1.0f);
+    processor.setRateAndBufferSizeDetails(48000, 4800);
+    processor.prepareToPlay(48000, 4800);
+    processor.setPlayHead(&host);
+    juce::AudioBuffer<float> audio(2, 4800);
+    juce::MidiBuffer midi;
+    // One block first, so that the plugin knows the host tempo.
+    processor.processBlock(audio, midi);
+    const double tail = processor.getTailLengthSeconds();
+    midi.addEvent(juce::MidiMessage::noteOn(1, 69, 1.0f), 0);
+    float loudest = 0.0f;
+    float afterTail = 0.0f;
+    for (int block = 0; block < static_cast<int>((tail + 1.0) * 10.0); ++block) {
+        processor.processBlock(audio, midi);
+        midi.clear();
+        loudest = std::max(loudest, audio.getMagnitude(0, 4800));
+        if (block >= static_cast<int>(std::ceil(tail * 10.0))) afterTail = std::max(afterTail, audio.getMagnitude(0, 4800));
+    }
+    processor.setPlayHead(nullptr);
+    CAPTURE(tail);
+    REQUIRE(loudest > 0.05f);
+    CHECK(afterTail < 0.001f);
+}
