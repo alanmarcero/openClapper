@@ -238,3 +238,33 @@ TEST_CASE("A reversed clap ends on the beat it swells into", "[core][engine][rev
     const double beatSample = 48000.0 * 60.0 / 138.0;
     CHECK(std::abs(lastReversed - beatSample) < 48.0);
 }
+
+TEST_CASE("A choked clap fades out instead of stopping in one sample", "[core][engine]") {
+    // A loud clap with a long noise tail, then a quiet clap in the same choke group 100 ms later.
+    ClapEngine engine;
+    engine.prepare(48000.0);
+    EngineSettings settings;
+    settings.chokeGroup = 1;
+    settings.zeroLatency = true;
+    settings.synth.noiseDecayMs = 600.0f;
+    settings.effects.distMix = 0.0f;
+    settings.effects.reverbMix = 0.0f;
+    settings.effects.compressor.mix = 0.0f;
+    settings.effects.limiter.enabled = false;
+    const std::vector<MidiTrigger> triggers{ { .sampleOffset = 0, .noteNumber = 69, .velocity = 1.0f },
+                                             { .sampleOffset = 4800, .noteNumber = 69, .velocity = 0.02f } };
+    std::vector<float> left(9600, 0.0f);
+    std::vector<float> right(9600, 0.0f);
+    float* channels[2] = { left.data(), right.data() };
+    engine.process(settings, Transport{}, triggers, channels, 2, 9600);
+
+    const auto rms = [&left](int from, int to) {
+        double sum = 0.0;
+        for (int index = from; index < to; ++index) sum += static_cast<double>(left[index]) * left[index];
+        return std::sqrt(sum / (to - from));
+    };
+    const double before = rms(4800 - 72, 4800);
+    REQUIRE(before > 1.0e-3);
+    CHECK(rms(4800, 4800 + 72) > 0.5 * before);
+    CHECK(rms(4800 + 192, 4800 + 480) < 0.2 * before);
+}

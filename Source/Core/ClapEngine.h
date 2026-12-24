@@ -141,6 +141,10 @@ private:
     bool hasTransportPosition_ = false;
     bool pendingTrigger_ = false;
     std::array<Voice, 8> voices_{};
+    // A choked or stolen clap plays on here and fades out over 3 ms, as in the other drum plugins.
+    Voice fading_{};
+    int fadeLeft_ = 0;
+    int fadeSamples_ = 1;
     uint64_t voiceOrderCounter_ = 0;
     std::size_t lastTriggeredVoice_ = 0;
     GatedStereoReverb reverb_;
