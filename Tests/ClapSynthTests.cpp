@@ -763,6 +763,43 @@ TEST_CASE("Needle and Crack transients synthesize minimum-phase Gabor chirps wit
     });
 }
 
+TEST_CASE("The click keeps its onset peak and energy at every sample rate", "[core][synth][transient][rate]") {
+    const auto renderClick = [](double rate, ClickType type) {
+        ClapSynth synth;
+        synth.prepare(rate);
+        ClapSynthSettings settings;
+        settings.preClapCount = 0;
+        settings.layers[2].solo = true;
+        settings.clickType = type;
+        settings.clickFreqHz = 3400.0f;
+        settings.clickDecayMs = 0.35f;
+        settings.clickLevel = 1.0f;
+        std::vector<float> left, right;
+        synth.renderBlock(left, right, settings, 1.0f, 60);
+        return left;
+    };
+    // Divide by the rate, so the sample count does not change the energy.
+    const auto peakAndEnergyDb = [](const std::vector<float>& click, double rate) {
+        float peak = 0.0f;
+        double energy = 0.0;
+        for (const float sample : click) {
+            peak = std::max(peak, std::abs(sample));
+            energy += static_cast<double>(sample) * sample;
+        }
+        return std::pair{ 20.0 * std::log10(peak), 10.0 * std::log10(energy / rate) };
+    };
+    std::ranges::for_each(std::array{ ClickType::Needle, ClickType::Crack }, [&](ClickType type) {
+        const auto [referencePeak, referenceEnergy] = peakAndEnergyDb(renderClick(48000.0, type), 48000.0);
+        for (const double rate : { 96000.0, 192000.0 }) {
+            const auto [peak, energy] = peakAndEnergyDb(renderClick(rate, type), rate);
+            INFO("type " << static_cast<int>(type) << ", rate " << rate << ": peak " << peak << " dB, energy " << energy
+                 << " dB; at 48 kHz " << referencePeak << " dB and " << referenceEnergy << " dB");
+            CHECK(std::abs(peak - referencePeak) < 1.0);
+            CHECK(std::abs(energy - referenceEnergy) < 0.5);
+        }
+    });
+}
+
 TEST_CASE("ImpactPunch applies fast 2 ms log-domain transient compression and oversampled ADAA saturation", "[core][synth][impact]") {
     ClapSynth drySynth;
     ClapSynth punchSynth;

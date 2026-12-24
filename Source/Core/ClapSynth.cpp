@@ -640,24 +640,30 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
         const float extendedSupportMs = std::max(waveletMs, clampedClickDecayMs * 4.5f);
         const float supportMs = clampedClickDecayMs > 1.2f ? extendedSupportMs : waveletMs;
         const float supportSamples = std::max(4.0f, supportMs * 0.001f * sr);
-        if (mainAge <= supportSamples + 1.0f) {
+        // Ramp the onset over one 48 kHz sample and start the wavelet after the ramp.
+        // This keeps the onset peak and energy the same at every rate.
+        const float onsetSamples = std::max(1.0f, sr / 48000.0f);
+        const float onset = std::min(1.0f, (mainAge + 1.0f) / onsetSamples);
+        const float age = std::max(0.0f, mainAge + 1.0f - onsetSamples);
+        if (age <= supportSamples + 1.0f) {
             float waveletPacket = 0.0f;
-            if (mainAge < supportSamples) {
-                const float u = mainAge / supportSamples;
+            if (age < supportSamples) {
+                const float u = age / supportSamples;
                 const float tauSamples = std::max(2.0f, (clampedClickDecayMs > 1.2f ? clampedClickDecayMs : waveletMs * 0.32f) * 0.001f * sr);
-                const float chirpEnv = std::exp(-mainAge / std::max(1.5f, waveletMs * 0.35f * 0.001f * sr));
+                const float chirpEnv = std::exp(-age / std::max(1.5f, waveletMs * 0.35f * 0.001f * sr));
                 const float instHz = std::clamp(baseClickHz * (1.0f + (chirpRatio - 1.0f) * chirpEnv), 40.0f, nyquistClick);
                 const float wInst = 2.0f * pi() * instHz / sr;
                 const float taper = std::cos(0.5f * pi() * u);
-                const float minPhaseEnv = std::exp(-mainAge / tauSamples) * taper * taper;
-                const float diffNorm = 1.0f / std::max(0.22f, 2.0f * std::sin(0.5f * wInst));
+                const float minPhaseEnv = std::exp(-age / tauSamples) * taper * taper * onset;
+                // Scale the 48 kHz floor, so it acts below the same frequency at every rate.
+                const float diffNorm = 1.0f / std::max(0.22f * 48000.0f / sr, 2.0f * std::sin(0.5f * wInst));
                 float carrier = static_cast<float>(std::cos(clickPhase_));
                 if (settings.clickType == ClickType::Crack && clampedClickDecayMs > 1.2f) {
-                    const float tailBlend = std::clamp(mainAge / std::max(1.0f, waveletMs * 0.001f * sr), 0.0f, 1.0f);
+                    const float tailBlend = std::clamp(age / std::max(1.0f, waveletMs * 0.001f * sr), 0.0f, 1.0f);
                     carrier = carrier * (1.0f - 0.55f * tailBlend) + rawNoiseL * (0.65f * tailBlend);
                 }
                 waveletPacket = carrier * minPhaseEnv * diffNorm;
-                clickPhase_ += static_cast<double>(wInst);
+                if (onset >= 1.0f) clickPhase_ += static_cast<double>(wInst);
             }
             clickSample = (waveletPacket - clickPrevWavelet_) * clickGain * settings.clickLevel;
             clickPrevWavelet_ = waveletPacket;

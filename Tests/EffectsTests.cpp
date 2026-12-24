@@ -146,6 +146,29 @@ TEST_CASE("DistortionShaper uses 4x oversampled DC-blocked ADAA2 to suppress har
     });
 }
 
+TEST_CASE("The drive keeps its tone and mix at every sample rate", "[core][effects][distortion][rate]") {
+    // A quiet 4 kHz sine stays linear. The mix copies ClapEngine.
+    const auto levelDb = [](double rate, float tone, float mix) {
+        DistortionShaper shaper;
+        const int total = static_cast<int>(rate * 0.1);
+        double sum = 0.0;
+        for (int i = 0; i < total; ++i) {
+            const auto input = static_cast<float>(0.05 * std::sin(2.0 * std::numbers::pi * 4000.0 * i / rate));
+            const float output = input * (1.0f - mix) + shaper.processSample(input, DistortionType::Tape, 0.08f, tone, rate) * mix;
+            if (i >= total / 2) sum += static_cast<double>(output) * output;
+        }
+        return 10.0 * std::log10(sum / (total - total / 2));
+    };
+    for (const auto& [tone, mix] : std::array{ std::pair{ -0.8f, 1.0f }, std::pair{ 0.35f, 0.5f } }) {
+        const double reference = levelDb(48000.0, tone, mix);
+        for (const double rate : { 96000.0, 192000.0 }) {
+            INFO("tone " << tone << ", mix " << mix << ", rate " << rate << ": " << levelDb(rate, tone, mix)
+                 << " dB, " << reference << " dB at 48 kHz");
+            CHECK(std::abs(levelDb(rate, tone, mix) - reference) < 0.5);
+        }
+    }
+}
+
 TEST_CASE("BrickwallLimiter applies 64-sample true-peak lookahead without flattening pre-clap flams", "[core][effects][limiter]") {
     constexpr double sr = 48000.0;
     BrickwallLimiter limiter;
