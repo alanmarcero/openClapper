@@ -691,3 +691,10 @@ TEST_CASE("lockMasterSection preserves master output and limiter across state re
     REQUIRE(rawValue(dst, openclapper::params::kLimiterEnabled) == Catch::Approx(1.0f));
     REQUIRE(rawValue(dst, openclapper::params::kLimiterCeiling) == Catch::Approx(-2.5f));
 }
+
+TEST_CASE("Validators and test hosts leave the last session alone", "[suite][session]") {
+    CHECK(suite::LastSessionState::isPluginHelperProcessName("auvaltool"));
+    CHECK(suite::LastSessionState::isPluginHelperProcessName("pluginval"));
+    CHECK(suite::LastSessionState::isPluginHelperProcessName("vst3plugintesthost"));
+    CHECK_FALSE(suite::LastSessionState::isPluginHelperProcessName("live"));
+}
