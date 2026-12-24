@@ -1,5 +1,10 @@
 # Changelog
 
+## v3.13.1
+
+- Adds an app icon to the Windows and macOS builds.
+- Fixes the Windows build by defining `NOMINMAX` and `NOGDI` before `windows.h`.
+
 ## v3.13.0
 
 - Adds zero-latency mode, CLAP plugin format, extended settings, patch library, and MIDI fixes.
