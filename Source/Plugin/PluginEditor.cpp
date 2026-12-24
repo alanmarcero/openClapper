@@ -379,8 +379,14 @@ void OpenClapperEditor::toggleExtendedSettings() {
             processor_.extendedSettings().saveDefaults("openClapper");
         };
         cb.onClose = [this] { resized(); };
+        // Hide the controls whose settings openClapper does not read.
+        const suite::ExtendedSettingsCapabilities caps{ .showQuality = false, .showSafetyBuffer = false,
+            .showTurboMidi = false, .showMulticore = false, .showOpenGl = false, .showAftertouch = false,
+            .showMpe = false, .showMacros = false, .showTuningControls = false, .showVoiceControls = false,
+            .showVoiceSpread = false, .showAuthenticDac = false, .showScrollWheel = false, .showTooltips = false,
+            .showKeyboard = false, .showPostFxTab = false };
         settingsDialog_ = std::make_unique<suite::ExtendedSettingsDialog>(
-            processor_.extendedSettings(), &processor_.midiCc, &processor_.mtsClient(), hw, std::move(cb), "openClapper");
+            processor_.extendedSettings(), &processor_.midiCc, &processor_.mtsClient(), hw, std::move(cb), "openClapper", caps);
         settingsDialog_->setComponentID("extendedSettingsOverlay");
         content_.addChildComponent(*settingsDialog_);
     }
