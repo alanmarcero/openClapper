@@ -71,7 +71,7 @@ inline constexpr const char* kReverbDamp = "reverb_damp";
 inline constexpr const char* kReverbGate = "reverb_gate";
 inline constexpr const char* kReverbMix = "reverb_mix";
 
-// Tempo-synced dotted-eighth echo, the same control as the hat and the snare.
+// Tempo-synced dotted-sixteenth echo, the same control as the hat and the snare.
 inline constexpr const char* kEchoMix = "echo_mix";
 inline constexpr const char* kLockIn = "lock_in";
 
