@@ -390,7 +390,7 @@ void ClapEngine::process(
             isReversing_ = false;
         }
 
-        // 3. Shared effects processing. Dotted-eighth echo, same as the hat and the snare.
+        // 3. Shared effects processing. Dotted-sixteenth echo, same as the hat and the snare.
         const float echoMix = std::clamp(settings.effects.echoMix, 0.0f, 1.0f);
         if (!echoBufferL_.empty() && echoMix > 0.001f) {
             const size_t bufSize = echoBufferL_.size();
