@@ -359,6 +359,7 @@ private:
     std::array<float, 3> pinkPoles_{}, pinkGains_{}, pinkLeft_{}, pinkRight_{};
     StereoFrame lofiHeld_{};
     double lofiPhase_ = 1.0, lofiStep_ = 0.25;
+    float whiteScale_ = 1.0f;
     float contactRiseSteps_ = 1.0f;
 };
 

@@ -1493,3 +1493,46 @@ TEST_CASE("Restored toggles report exactly on or off", "[plugin][state]") {
     processor.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
     for (auto* toggle : toggles) CHECK(toggle->getValue() == 1.0f);
 }
+
+TEST_CASE("Program 0 keeps its level at every sample rate", "[plugin][rate]") {
+    // A low C (the qhost phrase starts with note 36) and a middle C 0.4 s later, in 512-sample blocks.
+    const auto render = [](double rate) {
+        OpenClapperProcessor processor;
+        processor.setCurrentProgram(0);
+        // The drive's dry and wet paths add with a phase that changes with the rate. That is a separate issue.
+        processor.parameters.getParameter(openclapper::params::kDistMix)->setValueNotifyingHost(0.0f);
+        processor.prepareToPlay(rate, 512);
+        const int total = static_cast<int>(rate * 0.8);
+        const int secondHit = static_cast<int>(rate * 0.4);
+        std::vector<float> left;
+        for (int done = 0; done < total; done += 512) {
+            const int count = std::min(512, total - done);
+            juce::AudioBuffer<float> block(2, count);
+            block.clear();
+            juce::MidiBuffer midi;
+            if (done == 0) midi.addEvent(juce::MidiMessage::noteOn(1, 36, static_cast<juce::uint8>(100)), 0);
+            if (secondHit >= done && secondHit < done + count)
+                midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(100)), secondHit - done);
+            processor.processBlock(block, midi);
+            left.insert(left.end(), block.getReadPointer(0), block.getReadPointer(0) + count);
+        }
+        return left;
+    };
+    const auto levelDb = [](const float* samples, size_t count) {
+        const double power = std::inner_product(samples, samples + count, samples, 0.0) / static_cast<double>(count);
+        return 10.0 * std::log10(power + 1.0e-30);
+    };
+    const auto reference = render(48000.0);
+    const double referenceDb = levelDb(reference.data(), reference.size());
+    for (const double rate : { 44100.0, 96000.0, 192000.0 }) {
+        const auto audio = render(rate);
+        const double audioDb = levelDb(audio.data(), audio.size());
+        INFO("rate " << rate << " level " << audioDb << " dB vs " << referenceDb << " dB at 48 kHz");
+        CHECK(std::abs(audioDb - referenceDb) < 0.5);
+        const auto window = static_cast<size_t>(rate * 0.05);
+        for (size_t start = 0; start + window <= audio.size(); start += window) {
+            INFO("50 ms window at " << static_cast<double>(start) / rate << " s");
+            CHECK(levelDb(audio.data() + start, window) > -100.0);
+        }
+    }
+}

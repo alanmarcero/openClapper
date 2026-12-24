@@ -151,11 +151,14 @@ StereoFrame ImpactSaturator::process(float inL, float inR, float amount, float d
 void CoupledPalmResonator::configure(float freqHz, float q, double sampleRate) noexcept {
     const float sr = static_cast<float>(sampleRate);
     const float nyquistGuard = sr * 0.48f;
+    // Scale the pole limits and the coupling from 48 kHz, so that the modes act the same at all rates.
+    const float rateRatio = static_cast<float>(48000.0 / sampleRate);
     const auto setupMode = [&](float modeHz, float modeQ, float& twoRCos, float& rSq, float& norm) {
         const float clampedHz = std::clamp(modeHz, 20.0f, nyquistGuard);
         const float w = 2.0f * pi() * clampedHz / sr;
         const float cosW = std::cos(w);
-        const float r = std::clamp(std::exp(-pi() * clampedHz / (std::max(0.4f, modeQ) * sr)), 0.35f, 0.996f);
+        const float r = std::clamp(std::exp(-pi() * clampedHz / (std::max(0.4f, modeQ) * sr)),
+                                   std::pow(0.35f, rateRatio), std::pow(0.996f, rateRatio));
         const float r2 = r * r;
         const float denom = std::max(1.0e-6f, (1.0f + r2) * (1.0f + r2) - 4.0f * r2 * cosW * cosW);
         twoRCos = 2.0f * r * cosW;
@@ -165,7 +168,9 @@ void CoupledPalmResonator::configure(float freqHz, float q, double sampleRate) n
     };
     const float rPrimary = setupMode(freqHz, q, twoRCosA, rSqA, normA);
     (void)setupMode(freqHz * 1.39f, std::min(2.4f, q * 0.45f), twoRCosB, rSqB, normB);
-    coupling = 0.04f * (1.0f - rPrimary);
+    // The peak gain of each mode increases with the rate squared. Without rateRatio, the loop gain also increases
+    // and low notes oscillate above 48 kHz.
+    coupling = 0.04f * (1.0f - rPrimary) * rateRatio;
 }
 
 // ============================================================================
@@ -331,6 +336,9 @@ void ClapSynth::prepare(double sampleRate) {
         pinkGains_[i] = static_cast<float>(gains[i] * (1.0 - pole) / (1.0 - poles[i]));
     }
     lofiStep_ = std::min(1.0, 12000.0 / sampleRate);
+    // White noise has a fixed level per sample, so its level per Hz decreases when the rate increases.
+    // 48 kHz stays the same.
+    whiteScale_ = static_cast<float>(std::sqrt(sampleRate / 48000.0));
     velvetTd_ = std::max(1.5, sampleRate / 16000.0);
     velvetGain_ = static_cast<float>(std::sqrt(0.39 * velvetTd_));
     contactRiseSteps_ = static_cast<float>(1.0 / std::max(1.0, 0.00035 * sampleRate));
@@ -584,7 +592,7 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
 
         const float contact = std::min(1.0f, static_cast<float>(age) * contactRiseSteps_);
         const float env = contact * std::exp(-static_cast<float>(age) / burstDecaySamples);
-        const float rawHand = nextRandomFloat(burstPrngStates_[idx]);
+        const float rawHand = nextRandomFloat(burstPrngStates_[idx]) * whiteScale_;
         const auto& fc = burstFormantCoeffs_[idx];
         const float formantHand = processBiquad(rawHand, burstFormantStates_[idx], fc.b0, fc.b1, fc.b2, fc.a1, fc.a2) * 1.85f;
         const float handSample = formantHand * env * burstAmplitudes_[idx];
@@ -605,6 +613,9 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
     const float toneDecaySamples = std::max(1.0f, settings.toneDecayMs * 0.001f * static_cast<float>(sampleRate_));
     const float toneEnv = ampEnabled_ ? 1.0f : std::exp(-std::max(0.0f, mainAge) / toneDecaySamples);
     const auto [rawNoiseL, rawNoiseR] = generateNoise(settings.noiseType);
+    // The filters use Hz, so all noise types except LoFi need whiteScale_. LoFi holds each value for a fixed time.
+    // The palm modes normalize their own output, so they get the unscaled noise.
+    const float hzScale = settings.noiseType == NoiseType::LoFi ? 1.0f : whiteScale_;
 
     float clickSample = 0.0f;
     const float sr = static_cast<float>(sampleRate_);
@@ -660,8 +671,8 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
     if (impact > 0.001f) {
         shapedNoise = impactNoiseSat_.process(rawNoiseL, rawNoiseR, impact * attackSat, 1.15f, sampleRate_);
     }
-    const float totalNoiseL = shapedNoise.left * noiseEnv * settings.noiseLevel;
-    const float totalNoiseR = shapedNoise.right * noiseEnv * settings.noiseLevel;
+    const float totalNoiseL = shapedNoise.left * hzScale * noiseEnv * settings.noiseLevel;
+    const float totalNoiseR = shapedNoise.right * hzScale * noiseEnv * settings.noiseLevel;
 
     if (std::abs(settings.noiseHPF - lastHPF_) > 0.1f) {
         lastHPF_ = settings.noiseHPF;
@@ -752,10 +763,10 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
         const float knockL = palmModalL_.process(impulse + rawNoiseL * modalDriveWeight);
         const float knockR = palmModalR_.process(impulse + rawNoiseR * modalDriveWeight);
         const float bloomMix = 1.0f / (1.0f + 0.12f * std::max(0.0f, toneQ - 2.0f));
-        const float bloomL = processBiquad(rawNoiseL, toneBloomFilterL_,
+        const float bloomL = processBiquad(rawNoiseL * hzScale, toneBloomFilterL_,
                                            bloomCoeffsL_.b0, bloomCoeffsL_.b1, bloomCoeffsL_.b2, bloomCoeffsL_.a1, bloomCoeffsL_.a2)
             * (0.70f * bloomMix);
-        const float bloomR = processBiquad(rawNoiseR, toneBloomFilterR_,
+        const float bloomR = processBiquad(rawNoiseR * hzScale, toneBloomFilterR_,
                                            bloomCoeffsR_.b0, bloomCoeffsR_.b1, bloomCoeffsR_.b2, bloomCoeffsR_.a1, bloomCoeffsR_.a2)
             * (0.70f * bloomMix);
         float thumpL = 0.0f;
@@ -763,8 +774,8 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
         if (impact > 0.001f && mainAge < 0.050f * sr) {
             const float lpCoeffL = 1.0f - std::exp(-2.0f * pi() * (340.0f * detuneL) / sr);
             const float lpCoeffR = 1.0f - std::exp(-2.0f * pi() * (340.0f * detuneR) / sr);
-            impactLpL_ += lpCoeffL * (rawNoiseL - impactLpL_);
-            impactLpR_ += lpCoeffR * (rawNoiseR - impactLpR_);
+            impactLpL_ += lpCoeffL * (rawNoiseL * hzScale - impactLpL_);
+            impactLpR_ += lpCoeffR * (rawNoiseR * hzScale - impactLpR_);
             const float thumpEnv = std::exp(-mainAge / (0.016f * sr));
             thumpL = impactLpL_ * thumpEnv * impact * 2.2f;
             thumpR = impactLpR_ * thumpEnv * impact * 2.2f;
