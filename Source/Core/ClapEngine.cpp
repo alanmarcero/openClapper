@@ -48,6 +48,7 @@ void ClapEngine::reset() noexcept {
     }
     rolls_ = {};
     fadeLeft_ = 0;
+    masterGain_ = -1.0f;
     sustainDown_ = false;
     fallbackPpq_ = 0.0;
     hasTransportPosition_ = false;
@@ -314,7 +315,8 @@ void ClapEngine::process(
     int triggerIdx = 0;
     float blockPeak = 0.0f;
     float blockLimiterGain = 1.0f;
-    const float masterGain = dbToLin(settings.effects.outputGainDb) * ccVolume_;
+    const float targetGain = dbToLin(settings.effects.outputGainDb) * ccVolume_;
+    const float gainStep = static_cast<float>(1.0 / (0.005 * sampleRate_));
 
     for (int sample = 0; sample < numSamples; ++sample) {
         // Trigger MIDI events occurring at this sample offset
@@ -449,7 +451,10 @@ void ClapEngine::process(
             limiter_.process(sL, sR, settings.effects.limiter);
         blockLimiterGain = std::min(blockLimiterGain, limiter_.gain());
 
-        // Apply master gain
+        // Apply master gain. A gain change ramps over 5 ms per unit of gain. Silence and the first sample after a reset apply at once.
+        masterGain_ = masterGain_ < 0.0f || targetGain == 0.0f ? targetGain
+                                                               : std::clamp(targetGain, masterGain_ - gainStep, masterGain_ + gainStep);
+        const float masterGain = masterGain_;
         sL *= masterGain;
         sR *= masterGain;
 

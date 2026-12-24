@@ -168,6 +168,8 @@ private:
 
     // Performance CCs
     float ccVolume_ = 1.0f;
+    // Below 0 until the first sample after a reset.
+    float masterGain_ = -1.0f;
     float ccBrightness_ = 1.0f;
     bool sustainDown_ = false;
 
