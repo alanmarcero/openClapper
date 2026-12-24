@@ -547,6 +547,10 @@ void OpenClapperProcessor::applySoundTree(const juce::ValueTree& incoming, Apply
         if (auto* p = parameters.getParameter(openclapper::params::kLimiterEnabled)) p->setValueNotifyingHost(prevLimOn);
         if (auto* p = parameters.getParameter(openclapper::params::kLimiterCeiling)) p->setValueNotifyingHost(prevCeil);
     }
+    // replaceState skips a bool whose raw value rounds to the restored value.
+    std::ranges::for_each(getParameters(), [](juce::AudioProcessorParameter* parameter) {
+        if (auto* toggle = dynamic_cast<juce::AudioParameterBool*>(parameter)) parameter->setValue(toggle->get() ? 1.0f : 0.0f);
+    });
     if (hadWav) {
         auto* wavStream = new juce::MemoryInputStream(wavBlock, false);
         juce::WavAudioFormat format;

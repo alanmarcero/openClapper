@@ -1479,3 +1479,17 @@ TEST_CASE("OpenClapper applies MIDI output gain once to a frozen hit", "[plugin]
     REQUIRE(peak > 0.0f);
     CHECK_THAT(actual.getMagnitude(0, blockSize), WithinAbs(peak * gain, 1.0e-6f));
 }
+
+TEST_CASE("Restored toggles report exactly on or off", "[plugin][state]") {
+    OpenClapperProcessor processor;
+    std::vector<juce::AudioProcessorParameter*> toggles;
+    for (auto* parameter : processor.getParameters())
+        if (dynamic_cast<juce::AudioParameterBool*>(parameter) != nullptr) toggles.push_back(parameter);
+    REQUIRE_FALSE(toggles.empty());
+    for (auto* toggle : toggles) toggle->setValueNotifyingHost(1.0f);
+    juce::MemoryBlock saved;
+    processor.getStateInformation(saved);
+    for (auto* toggle : toggles) toggle->setValueNotifyingHost(0.6f);
+    processor.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    for (auto* toggle : toggles) CHECK(toggle->getValue() == 1.0f);
+}
