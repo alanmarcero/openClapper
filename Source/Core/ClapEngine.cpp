@@ -166,10 +166,12 @@ void ClapEngine::triggerClap(
         }
         std::reverse(reverseBufferL_.begin(), reverseBufferL_.begin() + copyCount);
         std::reverse(reverseBufferR_.begin(), reverseBufferR_.begin() + copyCount);
-        for (int i = 0; i < reverseDuration_; ++i) {
-            const float gain = static_cast<float>(i) / static_cast<float>(reverseDuration_) * settings.effects.reverseMix;
-            reverseBufferL_[i] = i < copyCount ? reverseBufferL_[i] * gain : 0.0f;
-            reverseBufferR_[i] = i < copyCount ? reverseBufferR_[i] * gain : 0.0f;
+        // End the reversed hit on the beat and ramp over its length.
+        for (int i = reverseDuration_ - 1; i >= 0; --i) {
+            const int source = i - (reverseDuration_ - copyCount);
+            const float gain = static_cast<float>(source) / static_cast<float>(copyCount) * settings.effects.reverseMix;
+            reverseBufferL_[i] = source >= 0 ? reverseBufferL_[source] * gain : 0.0f;
+            reverseBufferR_[i] = source >= 0 ? reverseBufferR_[source] * gain : 0.0f;
         }
         reversePlayHead_ = 0;
         isReversing_ = true;
