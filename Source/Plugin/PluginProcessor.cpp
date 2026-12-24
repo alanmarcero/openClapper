@@ -365,6 +365,13 @@ void OpenClapperProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
     displayTriggerCount.store(engine_.triggerSerial());
 }
 
+void OpenClapperProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
+    // Run the engine so a note-off during bypass still releases its voice.
+    processBlock(buffer, midi);
+    buffer.clear();
+    displayPeak.store(0.0f);
+}
+
 juce::AudioProcessorEditor* OpenClapperProcessor::createEditor() {
     return new OpenClapperEditor(*this);
 }

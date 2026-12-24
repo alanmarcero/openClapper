@@ -808,6 +808,28 @@ TEST_CASE("Choke groups stop previous voices on a new accepted note", "[plugin][
     REQUIRE(audio.getMagnitude(0, 1024) <= 0.0000001f);
 }
 
+TEST_CASE("A note-off sent while bypassed releases the held clap", "[plugin][performance]") {
+    OpenClapperProcessor processor;
+    performanceValue(processor, "amp_enabled", 1);
+    performanceValue(processor, "amp_release", 0);
+    performanceValue(processor, "reverb_mix", 0);
+    performanceValue(processor, "dist_mix", 0);
+    performanceValue(processor, "comp_mix", 0);
+    processor.prepareToPlay(48000, 1024);
+    juce::AudioBuffer<float> audio(2, 1024);
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 69, 1.0f), 0);
+    processor.processBlock(audio, midi);
+    midi.clear();
+    midi.addEvent(juce::MidiMessage::noteOff(1, 69), 0);
+    processor.processBlockBypassed(audio, midi);
+    CHECK(audio.getMagnitude(0, 1024) == 0.0f);
+    midi.clear();
+    processor.processBlock(audio, midi);
+    processor.processBlock(audio, midi);
+    CHECK(audio.getMagnitude(0, 1024) <= 0.0000001f);
+}
+
 TEST_CASE("Old bank states recall their held sound as a custom patch", "[plugin][performance]") {
     OpenClapperProcessor processor;
     performanceValue(processor, "amp_enabled", 1);
