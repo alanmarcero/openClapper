@@ -1,5 +1,25 @@
 # Changelog
 
+## v3.13.2
+
+- Notes released while the host bypasses openClapper stop. A Full ADSR clap kept sounding after bypass ended.
+- A reversed clap ends on the beat. A clap shorter than the sync window swelled early and quietly.
+- pluginval, auval and the VST3 test host no longer write the last-session file.
+- Switch parameters restore as fully on or off when a session loads.
+- The README screenshots show the current editor.
+- Standalone crash recovery reads the settings file the app writes.
+- Program 0 keeps its level and tone at 96 and 192 kHz. At 96 kHz the first hit was a loud low tone, and at 192 kHz the clap went silent after 100 ms.
+- Choked and stolen claps fade out over 3 ms instead of stopping in one sample.
+- EQ note entry keeps the octave when an accidental crosses it: Cb2 is B1 and B#1 is C2.
+- The high shelf reaches A6 (1760 Hz).
+- A dragged WAV starts on the hit, and with Zero Latency on a locked hit plays on time. The WAV started with 64 silent samples, and the locked hit played 64 samples late.
+- The README calls the echo a dotted sixteenth, the time it plays.
+- Extended Settings hides the tuning file and Reset to 12-TET buttons, which did nothing in openClapper.
+- Output gain and MIDI volume changes ramp over 5 ms instead of stepping, so a CC 7 move does not click.
+- The Settings Guide lists the file types that drag and drop imports (.oclpreset, .xml, .fxp, .zip), the WAV toolbar button, and Esc as a close key.
+- The reported tail covers the echo at slow tempos, so offline bounces keep the last repeats. At 40 BPM the tail ended while the echo was at -37 dBFS.
+- Extended Settings hides the controls that openClapper does not use, and the Post-FX tab.
+
 ## v3.13.1
 
 - Adds an app icon to the Windows and macOS builds.
