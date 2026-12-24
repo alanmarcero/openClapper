@@ -36,6 +36,7 @@ void ClapEngine::prepare(double sampleRate) {
     echoBufferL_.assign(maxEchoSamples, 0.0f);
     echoBufferR_.assign(maxEchoSamples, 0.0f);
     echoWriteIndex_ = 0;
+    fadeSamples_ = std::max(1, static_cast<int>(std::lround(sampleRate * 0.003)));
     reset();
 }
 
@@ -46,6 +47,7 @@ void ClapEngine::reset() noexcept {
         voice.sustained = false;
     }
     rolls_ = {};
+    fadeLeft_ = 0;
     sustainDown_ = false;
     fallbackPpq_ = 0.0;
     hasTransportPosition_ = false;
@@ -81,6 +83,7 @@ void ClapEngine::panic() noexcept {
         voice.sustained = false;
     }
     rolls_ = {};
+    fadeLeft_ = 0;
     sustainDown_ = false;
     pendingTrigger_ = false;
     voiceOrderCounter_ = 0;
@@ -140,12 +143,21 @@ void ClapEngine::triggerClap(
     currentClapProgress_ = 0.0f;
     reverb_.triggerGate();
 
+    const auto fadeOut = [this](const Voice& voice) {
+        if (!voice.synth.isPlaying()) return;
+        fading_ = voice;
+        fadeLeft_ = fadeSamples_;
+    };
     if (settings.chokeGroup > 0) {
         for (auto& active : voices_)
-            if (active.chokeGroup == settings.chokeGroup) active.synth.reset();
+            if (active.chokeGroup == settings.chokeGroup) {
+                fadeOut(active);
+                active.synth.reset();
+            }
     }
     const std::size_t voiceIndex = allocateVoice();
     auto& voice = voices_[voiceIndex];
+    fadeOut(voice);
 
     // Check if reverse sync should be engaged
     const bool engageReverse = shouldTriggerReverse(settings.effects.reverseMode, reverseCue, samplePpq, beatsPerBar);
@@ -337,9 +349,9 @@ void ClapEngine::process(
         if (std::abs(ccBrightness_ - 1.0f) > 0.001f) {
             activeSettings.noiseLPF = std::clamp(settings.synth.noiseLPF * ccBrightness_, 200.0f, 20000.0f);
         }
-        for (auto& voice : voices_) {
+        const auto addVoice = [&](Voice& voice, float gain) {
             if (!voice.synth.isPlaying()) {
-                continue;
+                return;
             }
             if (voice.auditionSamples > 0 && --voice.auditionSamples == 0)
                 voice.synth.noteOff(activeSettings);
@@ -347,12 +359,17 @@ void ClapEngine::process(
             std::array<StereoFrame, 4> voiceComponents{};
             const auto frame = voice.synth.processSample(activeSettings, &voiceMainHitStarted, &voiceComponents);
             for (size_t layer = 0; layer < components.size(); ++layer) {
-                components[layer].left += voiceComponents[layer].left;
-                components[layer].right += voiceComponents[layer].right;
+                components[layer].left += voiceComponents[layer].left * gain;
+                components[layer].right += voiceComponents[layer].right * gain;
             }
-            sL += frame.left;
-            sR += frame.right;
+            sL += frame.left * gain;
+            sR += frame.right * gain;
             mainHitAtSample = mainHitAtSample || voiceMainHitStarted;
+        };
+        for (auto& voice : voices_) addVoice(voice, 1.0f);
+        if (fadeLeft_ > 0) {
+            addVoice(fading_, static_cast<float>(fadeLeft_) / static_cast<float>(fadeSamples_));
+            --fadeLeft_;
         }
         if (mainHitAtSample) {
             reverb_.triggerGate();
