@@ -251,9 +251,8 @@ void DualEqKnob::updateFreqReadout() {
     const float norm = freqParam->convertTo0to1(freqHz_);
     const auto note = freqParam->getText(norm, 0);
     freqReadout_.setText(note, juce::dontSendNotification);
-    const char* range = "A0 to A2";
-    if (freqId_ == "eq_mid_freq") range = "A3 to A5";
-    if (freqId_ == "eq_high_freq") range = "A6 to A8";
+    const char* range = (freqId_ == "eq_mid_freq") ? "A3 to A6"
+                      : ((freqId_ == "eq_high_freq") ? "A6 to A9" : "A0 to A2");
     const auto tip = title_.getText() + " steps chromatic notes from " + range
         + ". Now " + note + " (" + juce::String(freqHz_, 1) + " Hz)";
     setTooltip(tip);

@@ -14,16 +14,16 @@ namespace suite::eq {
 inline constexpr int kLowMinMidi = 21;    // A0
 inline constexpr int kLowMaxMidi = 45;    // A2
 inline constexpr int kMidMinMidi = 57;    // A3
-inline constexpr int kMidMaxMidi = 81;    // A5
+inline constexpr int kMidMaxMidi = 93;    // A6
 inline constexpr int kHighMinMidi = 93;   // A6
-inline constexpr int kHighMaxMidi = 117;  // A8
+inline constexpr int kHighMaxMidi = 129;  // A9
 
 inline constexpr const char* kLowTip =
     "Low shelf. The inner dial sets gain; the outer ring steps chromatic notes from A0 to A2 (double-click the Note pill to type, e.g. G#1, or right-click it to pick a note).";
 inline constexpr const char* kMidTip =
-    "Mid bell. The inner dial sets gain; the outer ring steps chromatic notes from A3 to A5. Right-click the Note pill to pick a note.";
+    "Mid bell. The inner dial sets gain; the outer ring steps chromatic notes from A3 to A6. Right-click the Note pill to pick a note.";
 inline constexpr const char* kHighTip =
-    "High shelf. The inner dial sets gain; the outer ring steps chromatic notes from A6 to A8. Right-click the Note pill to pick a note.";
+    "High shelf. The inner dial sets gain; the outer ring steps chromatic notes from A6 to A9. Right-click the Note pill to pick a note.";
 inline constexpr const char* kKeyTrackingTip =
     "Scales pitch with the played MIDI note. 0 keeps the root pitch. 1 follows the note.";
 

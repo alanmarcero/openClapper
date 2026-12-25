@@ -1375,15 +1375,15 @@ TEST_CASE("Every RangedAudioParameter can be locked, persists in state, and surv
     }
 }
 
-TEST_CASE("EQ bands snap to chromatic notes across two octaves", "[plugin][eq][notes]") {
+TEST_CASE("EQ bands snap to chromatic notes and preserve factory preset and saved state frequencies", "[plugin][eq][notes]") {
     namespace params = openclapper::params;
     OpenClapperProcessor processor;
 
-    auto checkBand = [&](const char* id, int minMidi, int maxMidi, const char* lowName, const char* midName,
-                         const char* highName, const char* parsedName) {
+    auto checkBand = [&](const char* id, int minMidi, int maxMidi, int expectedSpan, const char* lowName,
+                         const char* midName, const char* highName, const char* parsedName) {
         auto* param = processor.parameters.getParameter(id);
         REQUIRE(param != nullptr);
-        REQUIRE(maxMidi - minMidi == 24);
+        REQUIRE(maxMidi - minMidi == expectedSpan);
         REQUIRE(param->getText(0.0f, 16) == lowName);
         REQUIRE(param->getText(0.5f, 16) == midName);
         REQUIRE(param->getText(1.0f, 16) == highName);
@@ -1395,9 +1395,29 @@ TEST_CASE("EQ bands snap to chromatic notes across two octaves", "[plugin][eq][n
         REQUIRE_THAT(snapped, WithinAbs(hz, 0.01f));
     };
 
-    checkBand(params::kEqLowFreq, params::kEqLowMinMidi, params::kEqLowMaxMidi, "A0", "A1", "A2", "G#1");
-    checkBand(params::kEqMidFreq, params::kEqMidMinMidi, params::kEqMidMaxMidi, "A3", "A4", "A5", "G#4");
-    checkBand(params::kEqHighFreq, params::kEqHighMinMidi, params::kEqHighMaxMidi, "A6", "A7", "A8", "G#7");
+    checkBand(params::kEqLowFreq, params::kEqLowMinMidi, params::kEqLowMaxMidi, 24, "A0", "A1", "A2", "G#1");
+    checkBand(params::kEqMidFreq, params::kEqMidMinMidi, params::kEqMidMaxMidi, 36, "A3", "D#5", "A6", "E6");
+    checkBand(params::kEqHighFreq, params::kEqHighMinMidi, params::kEqHighMaxMidi, 36, "A6", "D#8", "A9", "B8");
+
+    processor.setCurrentProgram(0);
+    auto* midParam = dynamic_cast<juce::RangedAudioParameter*>(processor.parameters.getParameter(params::kEqMidFreq));
+    auto* highParam = dynamic_cast<juce::RangedAudioParameter*>(processor.parameters.getParameter(params::kEqHighFreq));
+    REQUIRE(midParam != nullptr);
+    REQUIRE(highParam != nullptr);
+    CHECK(midParam->getText(midParam->getValue(), 16) == "B5");
+    CHECK(highParam->getText(highParam->getValue(), 16) == "B8");
+
+    midParam->setValueNotifyingHost(midParam->convertTo0to1(440.0f));
+    highParam->setValueNotifyingHost(highParam->convertTo0to1(7040.0f));
+    juce::MemoryBlock stateBlob;
+    processor.getStateInformation(stateBlob);
+    OpenClapperProcessor restored;
+    restored.setStateInformation(stateBlob.getData(), static_cast<int>(stateBlob.getSize()));
+    auto* restoredMid = dynamic_cast<juce::RangedAudioParameter*>(restored.parameters.getParameter(params::kEqMidFreq));
+    auto* restoredHigh = dynamic_cast<juce::RangedAudioParameter*>(restored.parameters.getParameter(params::kEqHighFreq));
+    CHECK(restoredMid->getText(restoredMid->getValue(), 16) == "A4");
+    CHECK(restoredHigh->getText(restoredHigh->getValue(), 16) == "A8");
+
     const auto noteMenu = suite::eq::noteMenu(params::kEqLowMinMidi, params::kEqLowMaxMidi, 28, 1);
     CHECK(noteMenu.getNumItems() == params::kEqLowMaxMidi - params::kEqLowMinMidi + 1);
     CHECK(suite::eq::midiFromNoteItem(8, 1, params::kEqLowMinMidi, params::kEqLowMaxMidi) == 28);
