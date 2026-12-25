@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.13.3
+
+- The drive tone keeps its corner frequency at every sample rate. Its corner moved from 1.35 kHz at 44.1 kHz to 5.9 kHz at 192 kHz.
+- The drive mix keeps its 48 kHz tone at 88.2 kHz and above. At 96 and 192 kHz program 0 was 0.6 to 0.7 dB louder, and the band from 6 to 10 kHz was up to 4 dB louder.
+- The click keeps its 48 kHz onset peak and energy at 88.2 kHz and above. At 192 kHz the onset peak was up to 12 dB higher.
+
 ## v3.13.2
 
 - Notes released while the host bypasses openClapper stop. A Full ADSR clap kept sounding after bypass ended.
