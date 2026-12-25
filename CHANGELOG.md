@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.13.4
+
+- Mid EQ reaches A6 (1760 Hz) and High EQ reaches A9 (14080 Hz), so all 56 factory presets play their stored EQ frequencies without clamping. Mid EQ stopped at A5 (880 Hz) and High EQ stopped at A8 (7040 Hz).
+
 ## v3.13.3
 
 - The drive tone keeps its corner frequency at every sample rate. Its corner moved from 1.35 kHz at 44.1 kHz to 5.9 kHz at 192 kHz.
