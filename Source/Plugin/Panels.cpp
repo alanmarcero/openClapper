@@ -165,6 +165,8 @@ ControlGroup::ControlGroup(Apvts& state, const char* heading, std::initializer_l
     startTimerHz(10);
 }
 
+ControlGroup::~ControlGroup() { stopTimer(); }
+
 void ControlGroup::timerCallback() { refresh(); }
 
 void ControlGroup::refresh() {
@@ -420,7 +422,7 @@ juce::String handsCaption(const core::ClapSynthSettings& settings) {
 Waveform::Waveform(OpenClapperProcessor& processor) : processor_(processor) { refresh(); }
 
 void Waveform::refresh() {
-    const auto settings = params::readSettings(processor_.parameters).synth;
+    const auto settings = params::readSettings(processor_.parameters, &processor_.midiCc).synth;
     if (previous_ && *previous_ == settings) return;
     previous_ = settings;
     durationMs_ = waveformDurationMs(settings);
@@ -555,7 +557,8 @@ void OutputMeter::update(float peak, float limiterGain, std::optional<float> cei
     if (drawn() != drawnBefore) repaint();
 }
 
-void OutputMeter::mouseDown(const juce::MouseEvent&) {
+void OutputMeter::mouseDown(const juce::MouseEvent& event) {
+    if (event.mods.isPopupMenu() || event.mods.isAltDown()) return;
     clipped_ = false;
     repaint();
 }

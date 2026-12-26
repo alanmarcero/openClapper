@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MidiCcControls.h"
 #include "UserPresets.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -24,6 +25,7 @@ public:
     void reload();
     void selectPreset(const juce::String& name, bool factory);
     void setSearchText(const juce::String& text);
+    bool clearSearchIfNotEmpty();
     void setFavoritesOnly(bool only);
     [[nodiscard]] bool favoritesOnly() const noexcept { return favsOnly_.getToggleState(); }
 
@@ -66,8 +68,8 @@ private:
     std::vector<PresetEntry> visible_;
     SuitePalette palette_;
     juce::TextEditor search_, name_;
-    juce::TextButton favsOnly_{ "Favs" };
-    juce::TextButton save_{ "Save" }, rename_{ "Rename" }, remove_{ "Delete" };
+    MidiCcPopupGuard<juce::TextButton> favsOnly_{ "Favs" };
+    MidiCcPopupGuard<juce::TextButton> save_{ "Save" }, rename_{ "Rename" }, remove_{ "Delete" };
     juce::ListBox list_{ "Presets", this };
     int selectedRow_ = -1;
     // Save or Delete while it waits for the second click that commits.

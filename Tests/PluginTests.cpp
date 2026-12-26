@@ -1614,3 +1614,76 @@ TEST_CASE("The reported tail covers the echo at the slowest tempo", "[plugin][ta
     REQUIRE(loudest > 0.05f);
     CHECK(afterTail < 0.001f);
 }
+
+TEST_CASE("Right-click and Alt-click never trigger openClapper tabs, toolbar buttons, or WavDragButton exports, and output gain menu includes 0.0 dB",
+          "[plugin][ui][mouse][menus]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenClapperProcessor processor;
+
+    juce::PopupMenu valMenu;
+    std::vector<float> vals;
+    processor.midiCc.addValueMenuItems(valMenu, openclapper::params::kOutputGain, vals);
+    juce::StringArray labels;
+    juce::PopupMenu::MenuItemIterator it(valMenu);
+    while (it.next())
+        labels.add(it.getItem().text);
+    CHECK(labels.contains("0.0 dB"));
+
+    std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+    REQUIRE(editor != nullptr);
+    juce::TextButton* effectsTab = nullptr;
+    juce::TextButton* libraryBtn = nullptr;
+    const auto walk = [&](auto&& self, juce::Component& parent) -> void {
+        for (auto* child : parent.getChildren()) {
+            if (auto* btn = dynamic_cast<juce::TextButton*>(child)) {
+                if (btn->getButtonText() == "Effects") effectsTab = btn;
+                if (btn->getButtonText() == "Library") libraryBtn = btn;
+            }
+            self(self, *child);
+        }
+    };
+    walk(walk, *editor);
+    REQUIRE(effectsTab != nullptr);
+    REQUIRE(libraryBtn != nullptr);
+    REQUIRE_FALSE(effectsTab->getToggleState());
+
+    const auto now = juce::Time::getCurrentTime();
+    const auto fireClick = [&](juce::Component& target, juce::ModifierKeys mods) {
+        const auto pt = target.getLocalBounds().getCentre().toFloat();
+        const juce::MouseEvent ev(juce::Desktop::getInstance().getMainMouseSource(), pt, mods,
+                                  1, 0, 0, 0, 0, &target, &target, now, pt, now, 1, false);
+        target.mouseDown(ev);
+        target.mouseUp(ev);
+    };
+    fireClick(*effectsTab, juce::ModifierKeys::rightButtonModifier);
+    fireClick(*effectsTab, juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier);
+    CHECK_FALSE(effectsTab->getToggleState());
+
+    fireClick(*libraryBtn, juce::ModifierKeys::rightButtonModifier);
+    bool patchVisible = false;
+    const auto findPatch = [&](auto&& self, juce::Component& parent) -> void {
+        for (auto* child : parent.getChildren()) {
+            if (child->getComponentID() == "patchLibraryOverlay" && child->isVisible()) patchVisible = true;
+            self(self, *child);
+        }
+    };
+    findPatch(findPatch, *editor);
+    CHECK_FALSE(patchVisible);
+
+    int exports = 0;
+    suite::WavDragButton wavBtn;
+    wavBtn.setSize(96, 36);
+    wavBtn.onPrepareFile = [&] {
+        ++exports;
+        return juce::File();
+    };
+    const auto altMods = juce::ModifierKeys::leftButtonModifier | juce::ModifierKeys::altModifier;
+    const juce::MouseEvent down(juce::Desktop::getInstance().getMainMouseSource(), { 10.0f, 10.0f }, altMods,
+                                1, 0, 0, 0, 0, &wavBtn, &wavBtn, now, { 10.0f, 10.0f }, now, 1, false);
+    const juce::MouseEvent drag(juce::Desktop::getInstance().getMainMouseSource(), { 32.0f, 10.0f }, altMods,
+                                1, 0, 0, 0, 0, &wavBtn, &wavBtn, now, { 10.0f, 10.0f }, now, 1, false);
+    wavBtn.mouseDown(down);
+    wavBtn.mouseDrag(drag);
+    wavBtn.mouseUp(drag);
+    CHECK(exports == 0);
+}

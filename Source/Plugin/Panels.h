@@ -25,6 +25,7 @@ public:
     // A card with a layer index gets Mute and Solo chips for that layer.
     ControlGroup(Apvts&, const char* heading, std::initializer_list<ControlSpec>, int columns, bool stacked,
                  bool outputSection = false, int layer = -1);
+    ~ControlGroup() override;
     void paint(juce::Graphics&) override;
     void resized() override;
     int rows() const;

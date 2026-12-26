@@ -38,7 +38,7 @@ SuiteBar::SuiteBar() {
     settings_.onClick = [this] { if (onSettings) onSettings(); };
     drag_.onPrepareFile = [this] { return onDragWav ? onDragWav() : juce::File(); };
     for (auto* button : { &undo_, &redo_, &a_, &b_, &aToB_, &bToA_, &presets_, &panic_, &library_, &settings_,
-                          static_cast<juce::TextButton*>(&drag_) })
+                          static_cast<MidiCcPopupGuard<juce::TextButton>*>(&drag_) })
         addAndMakeVisible(*button);
     setAbSlotB(false);
     setUndoEnabled(false, false);

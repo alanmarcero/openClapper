@@ -30,7 +30,8 @@ public:
     // Only the star takes clicks. The ListBox gets the rest, so it can select and load the row.
     bool hitTest(int x, int) override { return x < 32; }
 
-    void mouseDown(const juce::MouseEvent&) override {
+    void mouseDown(const juce::MouseEvent& event) override {
+        if (event.mods.isPopupMenu() || event.mods.isAltDown()) return;
         if (onStar) onStar();
     }
 
@@ -52,6 +53,10 @@ PresetBrowser::PresetBrowser(UserPresetStore& store, std::vector<juce::String> f
     search_.setColour(juce::TextEditor::textColourId, palette_.ink);
     search_.setColour(juce::TextEditor::outlineColourId, palette_.edge);
     search_.onTextChange = [this] { applyFilter(); };
+    search_.onEscapeKey = [this] {
+        if (clearSearchIfNotEmpty()) return;
+        setVisible(false);
+    };
     addAndMakeVisible(search_);
 
     favsOnly_.setTitle("Favorites only");
@@ -195,6 +200,13 @@ void PresetBrowser::setSearchText(const juce::String& text) {
     applyFilter();
 }
 
+bool PresetBrowser::clearSearchIfNotEmpty() {
+    if (search_.getText().isEmpty()) return false;
+    search_.clear();
+    applyFilter();
+    return true;
+}
+
 void PresetBrowser::setFavoritesOnly(bool only) {
     favsOnly_.setToggleState(only, juce::dontSendNotification);
     applyFilter();
@@ -288,9 +300,15 @@ juce::Component* PresetBrowser::refreshComponentForRow(int row, bool selected, j
     return line;
 }
 
-void PresetBrowser::listBoxItemClicked(int row, const juce::MouseEvent&) { choose(row, false); }
+void PresetBrowser::listBoxItemClicked(int row, const juce::MouseEvent& event) {
+    if (event.mods.isPopupMenu() || event.mods.isAltDown()) return;
+    choose(row, false);
+}
 
-void PresetBrowser::listBoxItemDoubleClicked(int, const juce::MouseEvent&) { setVisible(false); }
+void PresetBrowser::listBoxItemDoubleClicked(int, const juce::MouseEvent& event) {
+    if (event.mods.isPopupMenu() || event.mods.isAltDown()) return;
+    setVisible(false);
+}
 
 void PresetBrowser::returnKeyPressed(int row) {
     choose(row, false);

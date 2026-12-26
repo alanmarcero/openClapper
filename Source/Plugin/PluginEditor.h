@@ -38,9 +38,9 @@ private:
     // Holds every control at the design size. resized() scales it to fit the window.
     juce::Component content_;
     MidiCcPopupGuard<juce::ComboBox> presets_;
-    struct PresetStepButton final : juce::Button {
+    struct PresetStepButton final : MidiCcPopupGuard<juce::Button> {
         PresetStepButton(const juce::String& name, float direction)
-            : juce::Button(name), direction_(direction) {}
+            : MidiCcPopupGuard<juce::Button>(name), direction_(direction) {}
         void paintButton(juce::Graphics& g, bool highlighted, bool down) override {
             getLookAndFeel().drawButtonBackground(g, *this, findColour(juce::TextButton::buttonColourId), highlighted, down);
             const auto c = getLocalBounds().toFloat().getCentre();
@@ -55,7 +55,7 @@ private:
     };
 
     PresetStepButton previous_{ "Previous", 1.0f }, next_{ "Next", -1.0f };
-    juce::TextButton audition_{ "Audition A4" };
+    MidiCcPopupGuard<juce::TextButton> audition_{ "Audition A4" };
     MidiCcPopupGuard<juce::TextButton> lock_{ "Lock in" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lockAttachment_;
     suite::SuiteBar suite_;
@@ -64,7 +64,7 @@ private:
     std::unique_ptr<suite::PatchBrowserComponent> patchBrowser_;
     std::unique_ptr<suite::ExtendedSettingsDialog> settingsDialog_;
     std::unique_ptr<juce::FileChooser> fileChooser_;
-    std::array<juce::TextButton, 4> tabs_;
+    std::array<MidiCcPopupGuard<juce::TextButton>, 4> tabs_;
     std::array<std::unique_ptr<openclapper::ui::ControlPage>, 4> pages_;
     openclapper::ui::Waveform waveform_;
     openclapper::ui::OutputMeter meter_;

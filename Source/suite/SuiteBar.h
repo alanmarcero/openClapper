@@ -19,9 +19,9 @@ public:
     std::function<juce::File()> onDragWav;
 
 private:
-    juce::TextButton undo_{ "Undo" }, redo_{ "Redo" };
-    juce::TextButton a_{ "A" }, b_{ "B" }, aToB_{ "A to B" }, bToA_{ "B to A" }, presets_{ "Presets" };
-    juce::TextButton panic_{ "Panic" }, library_{ "Library" }, settings_{ "Setup" };
+    MidiCcPopupGuard<juce::TextButton> undo_{ "Undo" }, redo_{ "Redo" };
+    MidiCcPopupGuard<juce::TextButton> a_{ "A" }, b_{ "B" }, aToB_{ "A to B" }, bToA_{ "B to A" }, presets_{ "Presets" };
+    MidiCcPopupGuard<juce::TextButton> panic_{ "Panic" }, library_{ "Library" }, settings_{ "Setup" };
     WavDragButton drag_;
 };
 

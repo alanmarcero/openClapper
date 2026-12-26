@@ -168,6 +168,7 @@ OpenClapperEditor::OpenClapperEditor(OpenClapperProcessor& instrument)
 
 OpenClapperEditor::~OpenClapperEditor() {
     stopTimer();
+    juce::PopupMenu::dismissAllActiveMenus();
     setLookAndFeel(nullptr);
 }
 
@@ -225,6 +226,10 @@ void OpenClapperEditor::setPage(int index) {
 
 bool OpenClapperEditor::keyPressed(const juce::KeyPress& key) {
     if (key == juce::KeyPress::escapeKey) {
+        if (patchBrowser_ != nullptr && patchBrowser_->isVisible() && patchBrowser_->clearSearchIfNotEmpty())
+            return true;
+        if (browser_.isVisible() && browser_.clearSearchIfNotEmpty())
+            return true;
         bool closed = false;
         if (patchBrowser_ != nullptr && patchBrowser_->isVisible()) { patchBrowser_->setVisible(false); closed = true; }
         if (settingsDialog_ != nullptr && settingsDialog_->isVisible()) { settingsDialog_->setVisible(false); closed = true; }
@@ -313,20 +318,26 @@ void OpenClapperEditor::togglePatchLibrary() {
         cb.onPastePatch = [this] { processor_.pastePatchFromClipboard(); refreshChrome(); };
         cb.onImportFiles = [this] {
             fileChooser_ = std::make_unique<juce::FileChooser>("Import openClapper Presets / Pack", juce::File(), "*.xml;*.oclpreset;*.fxp;*.zip");
+            const juce::Component::SafePointer<OpenClapperEditor> safeThis(this);
             fileChooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                                       | juce::FileBrowserComponent::canSelectMultipleItems,
-                [this](const juce::FileChooser& fc) {
-                    for (const auto& f : fc.getResults()) processor_.importPatchFile(f);
-                    refreshChrome();
-                    if (patchBrowser_ != nullptr) patchBrowser_->reload();
+                [safeThis](const juce::FileChooser& fc) {
+                    if (safeThis == nullptr) return;
+                    std::ranges::for_each(fc.getResults(), [safeThis](const juce::File& f) {
+                        safeThis->processor_.importPatchFile(f);
+                    });
+                    safeThis->refreshChrome();
+                    if (safeThis->patchBrowser_ != nullptr) safeThis->patchBrowser_->reload();
                 });
         };
         cb.onExportZip = [this] {
             fileChooser_ = std::make_unique<juce::FileChooser>("Export openClapper Patch Pack (.zip)", juce::File(), "*.zip");
+            const juce::Component::SafePointer<OpenClapperEditor> safeThis(this);
             fileChooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                [this](const juce::FileChooser& fc) {
+                [safeThis](const juce::FileChooser& fc) {
+                    if (safeThis == nullptr) return;
                     const auto dest = fc.getResult();
-                    if (dest != juce::File()) processor_.exportPatchPackZip(dest);
+                    if (dest != juce::File()) safeThis->processor_.exportPatchPackZip(dest);
                 });
         };
         cb.onCreateUserBank = [this](const juce::String& n) {
