@@ -1687,3 +1687,167 @@ TEST_CASE("Right-click and Alt-click never trigger openClapper tabs, toolbar but
     wavBtn.mouseUp(drag);
     CHECK(exports == 0);
 }
+
+TEST_CASE("Every parameter round-trips formatted text, parses plain zero, and ignores Cmd+Z during active text edits",
+          "[plugin][parameters][keyboard]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenClapperProcessor processor;
+    const std::array<float, 5> stops{ 0.0f, 0.25f, 0.5f, 0.75f, 1.0f };
+    std::ranges::for_each(processor.getParameters(), [&](juce::AudioProcessorParameter* rawParam) {
+        auto* param = dynamic_cast<juce::RangedAudioParameter*>(rawParam);
+        REQUIRE(param != nullptr);
+        CAPTURE(param->getParameterID());
+        const auto defText = param->getText(param->getDefaultValue(), 64);
+        CHECK(param->getText(param->getValueForText(defText), 64) == defText);
+        std::ranges::for_each(stops, [&](float stop) {
+            const auto text = param->getText(stop, 64);
+            CAPTURE(stop, text);
+            CHECK(param->getText(param->getValueForText(text), 64) == text);
+        });
+    });
+
+    const auto textAfterParse = [&](const char* id, const juce::String& input) {
+        auto* param = processor.parameters.getParameter(id);
+        REQUIRE(param != nullptr);
+        return param->getText(param->getValueForText(input), 64);
+    };
+    CHECK(textAfterParse(openclapper::params::kOutputGain, "0") == "0.0 dB");
+    CHECK(textAfterParse(openclapper::params::kOutputGain, "-6") == "-6.0 dB");
+    CHECK(textAfterParse(openclapper::params::kEqLowDb, "0") == "0.0 dB");
+    CHECK(textAfterParse(openclapper::params::kLimiterCeiling, "0") == "0.0 dB");
+    CHECK(textAfterParse(openclapper::params::kTonePitchEnv, "0") == "0.0 st");
+    CHECK(textAfterParse(openclapper::params::kTonePitchEnv, "-6") == "-6.0 st");
+    CHECK(textAfterParse(openclapper::params::kNoiseLevel, "50%") == "50%");
+    CHECK(textAfterParse(openclapper::params::kDistTone, "0") == "0%");
+    CHECK(textAfterParse(openclapper::params::kToneHPF, "100 Hz") == "100 Hz");
+    CHECK(textAfterParse(openclapper::params::kToneLPF, "1.5 kHz") == "1.50 kHz");
+    CHECK(textAfterParse(openclapper::params::kReverbGate, "Off") == "Off");
+    CHECK(textAfterParse(openclapper::params::kReverbGate, "0") == "Off");
+    CHECK(textAfterParse(openclapper::params::kEqLowFreq, "Cb2") == "B1");
+    CHECK(textAfterParse("key_low", "C4") == "60");
+    CHECK(textAfterParse("key_low", "0") == "0");
+
+    std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+    REQUIRE(editor != nullptr);
+    auto* gain = processor.parameters.getParameter(openclapper::params::kOutputGain);
+    REQUIRE(gain != nullptr);
+    const auto initialText = gain->getText(gain->getValue(), 64);
+    gain->beginChangeGesture();
+    gain->setValueNotifyingHost(gain->convertTo0to1(-5.0f));
+    gain->endChangeGesture();
+
+    juce::Label inlineEdit;
+    inlineEdit.setEditable(true);
+    inlineEdit.setBounds(0, 0, 40, 20);
+    editor->addAndMakeVisible(inlineEdit);
+    inlineEdit.showEditor();
+    REQUIRE(inlineEdit.isBeingEdited());
+    CHECK_FALSE(editor->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)));
+    CHECK(gain->getText(gain->getValue(), 64) == "-5.0 dB");
+
+    inlineEdit.hideEditor(true);
+    CHECK(editor->keyPressed(juce::KeyPress('z', juce::ModifierKeys::commandModifier, 0)));
+    CHECK(gain->getText(gain->getValue(), 64) == initialText);
+
+    gain->setValueNotifyingHost(gain->getDefaultValue());
+    const float defaultGainDb = gain->convertFrom0to1(gain->getDefaultValue());
+    processor.midiCc.assignCc(openclapper::params::kOutputGain, 21);
+    REQUIRE(processor.midiCc.applyCc(21, 127));
+    REQUIRE(processor.midiCc.overrideFor(openclapper::params::kOutputGain).has_value());
+    REQUIRE(processor.midiCc.resetParamToDefault(openclapper::params::kOutputGain));
+    CHECK_FALSE(processor.midiCc.overrideFor(openclapper::params::kOutputGain).has_value());
+    CHECK(juce::approximatelyEqual(processor.midiCc.valueFor(openclapper::params::kOutputGain), defaultGainDb));
+
+    juce::Slider* gainSlider = nullptr;
+    const auto findGainSlider = [&](const auto& self, juce::Component& parent) -> void {
+        if (gainSlider != nullptr) return;
+        std::ranges::for_each(parent.getChildren(), [&](juce::Component* child) {
+            if (gainSlider != nullptr) return;
+            if (auto* s = dynamic_cast<juce::Slider*>(child);
+                parent.getComponentID() == openclapper::params::kOutputGain && s != nullptr) {
+                gainSlider = s;
+                return;
+            }
+            self(self, *child);
+        });
+    };
+    findGainSlider(findGainSlider, *editor);
+    REQUIRE(gainSlider != nullptr);
+    REQUIRE(processor.midiCc.applyCc(21, 127));
+    refreshMidiCcControl(*gainSlider, openclapper::params::kOutputGain, processor.parameters, processor.midiCc);
+    REQUIRE(processor.midiCc.overrideFor(openclapper::params::kOutputGain).has_value());
+    gainSlider->setValue(static_cast<double>(defaultGainDb), juce::sendNotificationSync);
+    CHECK_FALSE(processor.midiCc.overrideFor(openclapper::params::kOutputGain).has_value());
+}
+
+TEST_CASE("Capture Wave 2 high-resolution renders across tabs, overlays, and sizes", "[plugin][screenshots]") {
+    const auto dirPath = juce::SystemStats::getEnvironmentVariable("OPENCLAPPER_WAVE2_RENDERS", {});
+    if (dirPath.isEmpty()) SKIP("Set OPENCLAPPER_WAVE2_RENDERS to capture high-res snapshots");
+    juce::ScopedJuceInitialiser_GUI gui;
+    const juce::File outDir(dirPath);
+    REQUIRE(outDir.createDirectory().wasOk());
+
+    OpenClapperProcessor processor;
+    std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+    REQUIRE(editor != nullptr);
+    editor->setVisible(true);
+
+    const auto findBtn = [&](const juce::String& text) -> juce::Button* {
+        juce::Button* match = nullptr;
+        const auto walk = [&](const auto& self, juce::Component& parent) -> void {
+            if (match != nullptr) return;
+            std::ranges::for_each(parent.getChildren(), [&](juce::Component* child) {
+                if (match != nullptr || !child->isVisible()) return;
+                if (auto* btn = dynamic_cast<juce::Button*>(child); btn != nullptr && btn->getButtonText() == text) {
+                    match = btn;
+                    return;
+                }
+                self(self, *child);
+            });
+        };
+        walk(walk, *editor);
+        return match;
+    };
+    const auto press = [&](const juce::String& text) {
+        auto* btn = findBtn(text);
+        REQUIRE(btn != nullptr);
+        auto* target = static_cast<juce::Component*>(btn);
+        const auto pos = target->getLocalBounds().getCentre().toFloat();
+        const auto now = juce::Time::getCurrentTime();
+        const juce::MouseEvent ev(juce::Desktop::getInstance().getMainMouseSource(), pos,
+                                  juce::ModifierKeys::leftButtonModifier, 1, 0, 0, 0, 0,
+                                  target, target, now, pos, now, 1, false);
+        target->mouseDown(ev);
+        target->mouseUp(ev);
+    };
+    const auto save = [&](const juce::String& name) {
+        refreshCards(*editor);
+        checkTargets(*editor, *editor);
+        const auto image = editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f);
+        REQUIRE(image.isValid());
+        const auto file = outDir.getChildFile(name);
+        file.deleteFile();
+        juce::FileOutputStream stream(file);
+        REQUIRE(stream.openedOk());
+        REQUIRE(juce::PNGImageFormat().writeImageToStream(image, stream));
+    };
+
+    const std::array<std::pair<int, int>, 2> sizes{ { { 756, 608 }, { 1080, 868 } } };
+    std::ranges::for_each(sizes, [&](const auto& sz) {
+        editor->setSize(sz.first, sz.second);
+        const auto tag = juce::String(sz.first) + "x" + juce::String(sz.second);
+        std::ranges::for_each(std::array<const char*, 4>{ "Clap", "Layers", "Effects", "MIDI" }, [&](const char* tab) {
+            press(tab);
+            save(juce::String(tab) + "-" + tag + ".png");
+        });
+        press("Library");
+        const auto image = editor->createComponentSnapshot(editor->getLocalBounds(), true, 2.0f);
+        REQUIRE(image.isValid());
+        const auto file = outDir.getChildFile("Library-" + tag + ".png");
+        file.deleteFile();
+        juce::FileOutputStream stream(file);
+        REQUIRE(stream.openedOk());
+        REQUIRE(juce::PNGImageFormat().writeImageToStream(image, stream));
+        press("Library");
+    });
+}

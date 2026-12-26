@@ -299,9 +299,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
                 sustain ? percent : milliseconds));
             continue;
         }
+        const bool isKeyZone = juce::String(parameter.id).startsWith("key_");
+        const auto intAttrs = isKeyZone
+            ? juce::AudioParameterIntAttributes().withValueFromStringFunction([](const juce::String& text) {
+                  if (const auto midi = suite::eq::parseNoteMidi(text)) return std::clamp(*midi, 0, 127);
+                  return text.getIntValue();
+              })
+            : juce::AudioParameterIntAttributes();
         params.push_back(std::make_unique<juce::AudioParameterInt>(
             juce::ParameterID{parameter.id, 1}, parameter.name, static_cast<int>(parameter.minimum),
-            static_cast<int>(parameter.maximum), static_cast<int>(parameter.initial)));
+            static_cast<int>(parameter.maximum), static_cast<int>(parameter.initial), intAttrs));
     }
     params.push_back(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{"roll_division", 1}, "Roll Division",
         juce::StringArray{"Off", "1/8", "1/16", "1/32", "1/16 Triplet"}, 0));

@@ -400,6 +400,15 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
         mapping.addMenuItems(midiCc, freqId_);
         menu.addSubMenu("MIDI CC", midiCc);
         juce::PopupMenu valueMenu;
+        constexpr int kEqResetId = 100001;
+        constexpr int kEqEnterId = 100002;
+        constexpr int kEqCopyId = 100003;
+        constexpr int kEqPasteId = 100004;
+        valueMenu.addItem(kEqResetId, "Default");
+        valueMenu.addItem(kEqEnterId, "Enter Value...");
+        valueMenu.addItem(kEqCopyId, "Copy");
+        valueMenu.addItem(kEqPasteId, "Paste", mapping.hasCopiedValue());
+        valueMenu.addSeparator();
         std::vector<float> valueItems;
         mapping.addValueMenuItems(valueMenu, freqId_, valueItems);
         menu.addSubMenu("Value", valueMenu);
@@ -413,6 +422,22 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
                     return;
                 }
                 auto& midiMapping = owner.midiCc;
+                if (itemId == kEqResetId) {
+                    midiMapping.resetParamToDefault(safe->freqId_);
+                    safe->freqHz_ = midiMapping.valueFor(safe->freqId_);
+                    safe->updateFreqReadout();
+                    safe->repaint();
+                    return;
+                }
+                if (itemId == kEqEnterId) { midiMapping.promptDirectValueEntry(safe->freqId_, *safe); return; }
+                if (itemId == kEqCopyId) { midiMapping.copyParamValue(safe->freqId_); return; }
+                if (itemId == kEqPasteId) {
+                    midiMapping.pasteParamValue(safe->freqId_);
+                    safe->freqHz_ = midiMapping.valueFor(safe->freqId_);
+                    safe->updateFreqReadout();
+                    safe->repaint();
+                    return;
+                }
                 if (midiMapping.applyMenuItem(safe->freqId_, itemId)
                     || midiMapping.applyValueMenuItem(safe->freqId_, itemId, values))
                     return;
@@ -445,6 +470,7 @@ void DualEqKnob::mouseDrag(const juce::MouseEvent& event) {
     const float nextHz = param->convertFrom0to1(norm);
     freqHz_ = nextHz;
     freqAttachment_->setValueAsPartOfGesture(nextHz);
+    updateFreqReadout();
     repaint();
 }
 
@@ -464,6 +490,7 @@ void DualEqKnob::mouseDoubleClick(const juce::MouseEvent& event) {
     freqHz_ = defaultHz;
     static_cast<OpenClapperProcessor&>(state_.processor).midiCc.clearOverrideFor(freqId_);
     freqAttachment_->setValueAsCompleteGesture(defaultHz);
+    updateFreqReadout();
     repaint();
 }
 
@@ -479,6 +506,7 @@ void DualEqKnob::mouseWheelMove(const juce::MouseEvent& event, const juce::Mouse
     freqHz_ = nextHz;
     static_cast<OpenClapperProcessor&>(state_.processor).midiCc.clearOverrideFor(freqId_);
     freqAttachment_->setValueAsCompleteGesture(nextHz);
+    updateFreqReadout();
     repaint();
 }
 

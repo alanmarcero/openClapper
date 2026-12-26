@@ -516,6 +516,8 @@ public:
         return true;
     }
 
+    bool hasCopiedValue() const noexcept { return hasCopiedNorm_; }
+
     bool resetParamToDefault(juce::StringRef id)
     {
         auto *entry = find(id);

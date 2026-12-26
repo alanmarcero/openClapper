@@ -20,6 +20,24 @@ std::vector<juce::String> factoryNames() {
     for (const auto& preset : presets::factoryPresets()) names.emplace_back(preset.name);
     return names;
 }
+
+bool hasActiveTextEditor(const juce::Component& root) {
+    if (const auto* focused = juce::Component::getCurrentlyFocusedComponent();
+        focused != nullptr && (focused == &root || root.isParentOf(focused))) {
+        if (dynamic_cast<const juce::TextEditor*>(focused) != nullptr
+            || focused->findParentComponentOfClass<juce::TextEditor>() != nullptr)
+            return true;
+    }
+    const auto hasEditingLabel = [](const auto& self, const juce::Component& parent) -> bool {
+        return std::ranges::any_of(parent.getChildren(), [&](const juce::Component* child) {
+            if (!child->isVisible()) return false;
+            if (const auto* label = dynamic_cast<const juce::Label*>(child); label != nullptr && label->isBeingEdited())
+                return true;
+            return self(self, *child);
+        });
+    };
+    return hasEditingLabel(hasEditingLabel, root);
+}
 }
 
 OpenClapperEditor::OpenClapperEditor(OpenClapperProcessor& instrument)
@@ -239,6 +257,7 @@ bool OpenClapperEditor::keyPressed(const juce::KeyPress& key) {
             return true;
         }
     }
+    if (hasActiveTextEditor(*this)) return false;
     const auto mods = key.getModifiers();
     const auto code = key.getKeyCode();
     if (mods.isCommandDown() && (code == 'Z' || code == 'z')) {
