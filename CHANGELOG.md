@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.13.5
+
+- Connected live MIDI CC overrides into the clap waveform preview, added chromatic note-name parsing on key range controls, and fixed `Cb2`/`B#1` enharmonic octave-crossing note entry.
+- Guarded toolbar, tab, preset, audition, and `Drag WAV` buttons against right-click and Alt-click activation, widened `Auto-Audition` in the Patch Browser, and refreshed README screenshots.
+- Direct value entry pre-fills and parses formatted dB and unit values (`0` sets `0.0 dB`), and resetting to default clears active MIDI CC overrides.
+
 ## v3.13.4
 
 - Mid EQ reaches A6 (1760 Hz) and High EQ reaches A9 (14080 Hz), so all 56 factory presets play their stored EQ frequencies without clamping. Mid EQ stopped at A5 (880 Hz) and High EQ stopped at A8 (7040 Hz).
