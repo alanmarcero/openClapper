@@ -1,6 +1,8 @@
 #include "ClapEngine.h"
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <iterator>
 #include <numbers>
 #include <ranges>
 
@@ -294,4 +296,56 @@ TEST_CASE("An output gain step ramps instead of jumping", "[core][engine][gain]"
     // The ramp from 1 to 3.98 ends after 716 samples.
     REQUIRE(std::abs(steady[1400]) > 1.0e-4f);
     for (size_t i = 1400; i < 1408; ++i) CHECK(std::abs(stepped[i] - steady[i] * boost) < 1.0e-5f);
+}
+
+TEST_CASE("ClapEngine renders 24 overlapping voices cleanly without stealing", "[core][engine][polyphony]") {
+    REQUIRE(ClapEngine::kMaxVoices == 24);
+    ClapEngine engine;
+    engine.prepare(48000.0);
+
+    EngineSettings settings;
+    settings.zeroLatency = true;
+    settings.synth.ampEnabled = true;
+    settings.synth.ampAttackMs = 0.0f;
+    settings.synth.ampDecayMs = 0.0f;
+    settings.synth.ampSustain = 1.0f;
+    settings.synth.ampReleaseMs = 0.0f;
+    settings.effects.reverbMix = 0.0f;
+    settings.effects.distMix = 0.0f;
+    settings.effects.compressor.mix = 0.0f;
+    settings.effects.limiter.enabled = false;
+
+    std::vector<MidiTrigger> noteOns;
+    noteOns.reserve(ClapEngine::kMaxVoices);
+    std::ranges::transform(std::views::iota(0, static_cast<int>(ClapEngine::kMaxVoices)),
+                           std::back_inserter(noteOns),
+                           [](int i) { return MidiTrigger{ .sampleOffset = i, .noteNumber = 48 + i, .velocity = 0.8f }; });
+
+    constexpr int blockSamples = 1024;
+    std::vector<float> left(blockSamples, 0.0f), right(blockSamples, 0.0f);
+    float* channels[2] = { left.data(), right.data() };
+    engine.process(settings, Transport{}, noteOns, channels, 2, blockSamples);
+
+    REQUIRE(engine.triggerSerial() == ClapEngine::kMaxVoices);
+    REQUIRE(std::ranges::all_of(left, [](float s) { return std::isfinite(s); }));
+    REQUIRE(std::ranges::all_of(right, [](float s) { return std::isfinite(s); }));
+    REQUIRE(engine.currentPeak() > 0.01f);
+
+    // Release the 23 newer notes; only the oldest voice remains if all 24 fit without stealing.
+    std::vector<MidiTrigger> releaseNewer;
+    releaseNewer.reserve(ClapEngine::kMaxVoices - 1);
+    std::ranges::transform(std::views::iota(1, static_cast<int>(ClapEngine::kMaxVoices)),
+                           std::back_inserter(releaseNewer),
+                           [](int i) { return MidiTrigger{ .sampleOffset = 0, .noteNumber = 48 + i, .noteOff = true }; });
+    engine.process(settings, Transport{}, releaseNewer, channels, 2, blockSamples);
+    engine.process(settings, Transport{}, {}, channels, 2, blockSamples);
+
+    REQUIRE(std::ranges::all_of(left, [](float s) { return std::isfinite(s); }));
+    REQUIRE(std::ranges::all_of(right, [](float s) { return std::isfinite(s); }));
+    REQUIRE(engine.currentPeak() > 1.0e-3f);
+
+    const std::array<MidiTrigger, 1> releaseOldest{ { { .sampleOffset = 0, .noteNumber = 48, .noteOff = true } } };
+    engine.process(settings, Transport{}, releaseOldest, channels, 2, blockSamples);
+    engine.process(settings, Transport{}, {}, channels, 2, blockSamples);
+    REQUIRE(engine.currentPeak() < 1.0e-6f);
 }

@@ -8,7 +8,7 @@ Pitched, four-layer clap synthesizer instrument plugin. Combines a multi-hand pr
 
 ## Features and controls
 
-openClapper is an 8-voice polyphonic drum synthesizer that reports 64 samples of latency from its lookahead brickwall limiter (or 0 samples when Zero-Latency mode is enabled in Setup). The interface is organized into four pages: Clap, Layers, Effects, and MIDI.
+openClapper is a 24-voice polyphonic drum synthesizer that reports 64 samples of latency from its lookahead brickwall limiter (or 0 samples when Zero-Latency mode is enabled in Setup). The interface is organized into four pages: Clap, Layers, Effects, and MIDI.
 
 | Section | Controls and behavior |
 | --- | --- |

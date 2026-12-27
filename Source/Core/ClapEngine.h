@@ -77,6 +77,7 @@ struct EngineSettings {
 class ClapEngine {
 public:
     static constexpr int kLatencySamples = BrickwallLimiter::kLookaheadSamples;
+    static constexpr std::size_t kMaxVoices = 24;
 
     void prepare(double sampleRate);
     void reset() noexcept;
@@ -140,7 +141,7 @@ private:
     double fallbackPpq_ = 0.0;
     bool hasTransportPosition_ = false;
     bool pendingTrigger_ = false;
-    std::array<Voice, 8> voices_{};
+    std::array<Voice, kMaxVoices> voices_{};
     // A choked or stolen clap plays on here and fades out over 3 ms, as in the other drum plugins.
     Voice fading_{};
     int fadeLeft_ = 0;

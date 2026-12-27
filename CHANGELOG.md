@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.13.6
+
+- Raised polyphony from 8 to 24 voices while preserving choke-group behavior and single-voice gain.
+- Excluded `python`, `python3`, and `pythonw` helper hosts from overwriting the last-session state file.
+- Verified the Windows VST3 binary exists and is non-empty before `pluginval` validation and packaging in CI.
+
 ## v3.13.5
 
 - Connected live MIDI CC overrides into the clap waveform preview, added chromatic note-name parsing on key range controls, and fixed `Cb2`/`B#1` enharmonic octave-crossing note entry.

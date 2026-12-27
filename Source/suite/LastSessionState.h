@@ -231,7 +231,7 @@ public:
 
     bool isDirty() const noexcept { return dirty_.load(std::memory_order_acquire); }
 
-    // Validators must not save test values as the last session.
+    // Validators and script hosts must not save test values as the last session.
     static bool isPluginHelperProcessName(const juce::String &exeLower)
     {
         return exeLower.contains("vst3_helper")
@@ -239,7 +239,10 @@ public:
             || exeLower == "auval"
             || exeLower == "auvaltool"
             || exeLower.contains("pluginval")
-            || exeLower.contains("vst3plugintesthost");
+            || exeLower.contains("vst3plugintesthost")
+            || exeLower == "python"
+            || exeLower == "python3"
+            || exeLower == "pythonw";
     }
 
     // The file the Standalone app writes (LowLatencyStandaloneApp.cpp).
