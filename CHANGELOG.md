@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.13.7
+
+- Moved the version label from the top-left header into the bottom-right of the docked hover info bar, clear of hover text and the resize grip.
+
 ## v3.13.6
 
 - Raised polyphony from 8 to 24 voices while preserving choke-group behavior and single-voice gain.

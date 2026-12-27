@@ -842,3 +842,12 @@ TEST_CASE("Extended Settings shows only the settings openClapper reads", "[suite
         CHECK_FALSE(shown.contains(unread));
     }
 }
+
+TEST_CASE("HoverInfoBar displays the plugin version string", "[suite][gui]") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    OpenClapperProcessor processor;
+    std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+    auto* hoverBar = findVisible<::suite::HoverInfoBar>(*editor, [](const auto&) { return true; });
+    REQUIRE(hoverBar != nullptr);
+    CHECK(hoverBar->versionText() == juce::String("v" JucePlugin_VersionString));
+}

@@ -466,9 +466,6 @@ void OpenClapperEditor::paint(juce::Graphics& g) {
     g.setColour(theme::ink);
     g.setFont(juce::FontOptions(30.0f, juce::Font::bold));
     g.drawText("openClapper", 62, 11, 184, 40, juce::Justification::centredLeft);
-    g.setColour(theme::ink.withAlpha(0.75f));
-    g.setFont(juce::FontOptions(13.5f, juce::Font::bold));
-    g.drawText("v" JucePlugin_VersionString, 246, 20, 52, 24, juce::Justification::centredLeft);
     g.setColour(theme::secondary);
     g.setFont(juce::FontOptions(14.0f));
     g.drawText("Pitched clap synthesizer", 64, 47, 220, 22, juce::Justification::centredLeft);
