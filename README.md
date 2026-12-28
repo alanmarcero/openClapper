@@ -2,7 +2,7 @@
 
 Pitched, four-layer clap synthesizer instrument plugin. Combines a multi-hand pre-clap flam, a MIDI-tuned resonant body, a shaped noise tail, and a transient layer with built-in effects, MIDI roll triggers, and multi-output routing.
 
-[Download latest release](https://github.com/alanmarcero/openClapper/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
+[Download latest release](https://github.com/alanmarcero/openClapper/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
 
 ![openClapper](docs/screenshots/preview.png)
 
@@ -46,7 +46,7 @@ MIDI and envelope view:
 
 ## Installation
 
-Recommended: install and keep the plugin updated with [OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest).
+Recommended: install and keep the plugin updated with [OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager/releases/latest).
 
 Manual install (Windows x64):
 
