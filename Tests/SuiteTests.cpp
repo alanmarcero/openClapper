@@ -377,7 +377,7 @@ TEST_CASE("Editor scales uniformly from 70% to 200% and remembers its size", "[p
     REQUIRE(editor->isResizable());
 
     auto* audition = findVisible<juce::TextButton>(*editor, [](const juce::TextButton& button) {
-        return button.getButtonText() == "Audition A4";
+        return button.getButtonText() == "Audition C3";
     });
     REQUIRE(audition != nullptr);
     editor->setBoundsConstrained({ 0, 0, 1620, 1302 });

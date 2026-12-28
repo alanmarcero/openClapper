@@ -13,7 +13,7 @@ openClapper is a 24-voice polyphonic drum synthesizer that reports 64 samples of
 | Section | Controls and behavior |
 | --- | --- |
 | Pre-clap flam | 1 to 5 micro-bursts constrained within 5 ms so claps stay on the beat, with spacing (0 to 5 ms), burst decay (2 to 35 ms), timing/pitch humanize (0% to 100%), pan spread (0% to 100%), and level |
-| Tuned body | Coupled modal palm resonator tuned to the incoming MIDI note with key tracking (0% to 100%), resonance Q (0.5 to 12.0), decay (15 to 1200 ms), pitch sweep (-24 to +24 st over 3 to 600 ms), HPF/LPF, Impact punch (0% to 100%), and level |
+| Tuned body | Coupled modal palm resonator tuned to the incoming MIDI note with key tracking (0% to 100%) around C3 (MIDI 60), resonance Q (0.5 to 12.0), decay (15 to 1200 ms), pitch sweep (-24 to +24 st over 3 to 600 ms), HPF/LPF, Impact punch (0% to 100%), and level |
 | Noise tail | Four textures (White, Pink with independent stereo filters, Velvet, and Lo-Fi on a shared 12 kHz clock), attack (0 to 5 ms), hold (0 to 90 ms), decay (20 to 2200 ms), decay curve (-100% to +100%), HPF/LPF, pitched Noise tone resonance, stereo width (0% to 200%), and level |
 | Transient | Three click shapes (Needle, Crack, Thump), frequency (1 to 12 kHz), decay (0.2 to 20 ms), and level |
 | Effects | Oversampled/ADAA distortion (Tape, Tube, Hard Clip, Wavefold with drive, tone, mix), stereo compressor (threshold, 1:1 to 20:1 ratio, attack, release, makeup, mix), gated stereo reverb (size, 50 to 2500 ms decay, damping, 0 to 1400 ms gate, mix), tempo-synced dotted-sixteenth echo (138 BPM fallback), and host-synced reverse swell (Off, Beat End, Beat 4 Auto, 1/2 Beat, 1/4 Beat) |
@@ -24,7 +24,7 @@ Additional workflow and routing features:
 
 - Multi-output bus layout provides the main stereo Output plus four auxiliary stereo buses (Body, Noise, Transient, Pre-clap) tapped before shared effects and stereo width.
 - Lock in renders the current clap hit into an internal buffer and plays back that frozen sample until toggled off.
-- Drag WAV exports the current clap directly into a DAW track or folder. Audition A4 previews the sound from any page.
+- Drag WAV exports the current clap directly into a DAW track or folder. Audition C3 previews the sound from any page.
 - 56 read-only factory presets span six styles (16 Uplifting, plus 8 each in Rolling, Progressive, Psy, Tech, and Classic), alongside a Patch Library browser and Setup / Extended Settings. User presets save, rename, delete, search, and favorite under `~/Documents/Alan Marcero/openClapper/Presets`.
 - Undo/Redo (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z) and A/B compare slots with copy actions.
 - Right-click (or Alt-click) any parameter control to assign MIDI CC 0-127, open the Value submenu, or toggle Lock Param across preset loads. Default MIDI CCs remain supported when unmapped: CC 7 (master volume), CC 74 (noise brightness), CC 120 (all sound off), CC 121 (reset controllers), and CC 123 (all notes off).

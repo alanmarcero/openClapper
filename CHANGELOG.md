@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.13.8
+
+- C3 (MIDI 60) now plays the designed clap, and key tracking transposes other notes from C3. The base note was A4 (MIDI 69), so C3 played the clap nine semitones low.
+- Audition, `Drag WAV`, and the waveform preview play C3. The button reads `Audition C3`.
+- Key range note names follow the DAW convention where MIDI 60 is C3.
+
 ## v3.13.7
 
 - Moved the version label from the top-left header into the bottom-right of the docked hover info bar, clear of hover text and the resize grip.

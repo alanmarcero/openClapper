@@ -262,7 +262,7 @@ void OpenClapperProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
 
     if (auditionPending_.exchange(false)) {
         displayVelocity.store(1.0f, std::memory_order_relaxed);
-        engine_.handleMidi(settings, eventTransport(0), {.noteNumber = 69, .velocity = 1.0f, .audition = true});
+        engine_.handleMidi(settings, eventTransport(0), {.noteNumber = openclapper::core::kBaseNote, .velocity = 1.0f, .audition = true});
     }
     const auto scaleType = static_cast<suite::ScaleLockType>(rt.scaleLockType);
     // Render between events so arbitrary MIDI density needs no audio-thread container growth.
@@ -831,7 +831,7 @@ juce::AudioBuffer<float> OpenClapperProcessor::renderHitBuffer(double& sampleRat
     transport.ppqPosition = 0.0;
     transport.beatsPerBar = 4.0;
     transport.isPlaying = false;
-    const openclapper::core::MidiTrigger trigger{.noteNumber = 69, .velocity = 1.0f, .audition = true};
+    const openclapper::core::MidiTrigger trigger{.noteNumber = openclapper::core::kBaseNote, .velocity = 1.0f, .audition = true};
 
     juce::AudioBuffer<float> buffer(2, samples);
     buffer.clear();

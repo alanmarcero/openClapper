@@ -302,7 +302,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout() {
         const bool isKeyZone = juce::String(parameter.id).startsWith("key_");
         const auto intAttrs = isKeyZone
             ? juce::AudioParameterIntAttributes().withValueFromStringFunction([](const juce::String& text) {
-                  if (const auto midi = suite::eq::parseNoteMidi(text)) return std::clamp(*midi, 0, 127);
+                  // Key names follow the DAW convention where MIDI 60 is C3, one octave below scientific pitch.
+                  if (const auto midi = suite::eq::parseNoteMidi(text)) return std::clamp(*midi + 12, 0, 127);
                   return text.getIntValue();
               })
             : juce::AudioParameterIntAttributes();

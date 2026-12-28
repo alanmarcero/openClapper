@@ -20,7 +20,7 @@ struct Transport {
 
 struct MidiTrigger {
     int sampleOffset = 0;
-    int noteNumber = 69; // A4
+    int noteNumber = kBaseNote;
     float velocity = 1.0f;
     bool audition = false;
     bool noteOff = false;
@@ -122,7 +122,7 @@ private:
     struct Voice {
         ClapSynth synth;
         uint64_t triggerOrder = 0;
-        int note = 69, channel = 1, chokeGroup = 0;
+        int note = kBaseNote, channel = 1, chokeGroup = 0;
         int auditionSamples = 0;
         bool sustained = false;
     };

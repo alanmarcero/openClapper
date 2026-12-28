@@ -374,7 +374,7 @@ TEST_CASE("Factory claps use the limiter as a ceiling and stay distinct", "[plug
         processor.prepareToPlay(rate, samples);
         juce::AudioBuffer<float> audio(2, samples);
         juce::MidiBuffer midi;
-        midi.addEvent(juce::MidiMessage::noteOn(1, 69, 1.0f), 0);
+        midi.addEvent(juce::MidiMessage::noteOn(1, openclapper::core::kBaseNote, 1.0f), 0);
         processor.processBlock(audio, midi);
 
         double sum = 0.0;
@@ -595,7 +595,7 @@ TEST_CASE("Native editor browses, auditions and edits clap layers and held notes
     REQUIRE(processor.getSelectedPresetIndex() == 0);
     browser->setSelectedId(13, juce::sendNotificationSync);
     REQUIRE(processor.getSelectedPresetIndex() == 12);
-    click(*editor, "Audition A4");
+    click(*editor, "Audition C3");
     juce::AudioBuffer<float> audio(2, 512);
     juce::MidiBuffer midi;
     processor.processBlock(audio, midi);
@@ -1294,7 +1294,7 @@ TEST_CASE("No two controls overlap on any page and the EQ dials keep their size"
     std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
     editor->setVisible(true);
     auto* audition = findVisible<juce::TextButton>(*editor, [](const juce::TextButton& button) {
-        return button.getButtonText() == "Audition A4";
+        return button.getButtonText() == "Audition C3";
     });
     REQUIRE(audition != nullptr);
     auto& content = *audition->getParentComponent();
@@ -1724,7 +1724,7 @@ TEST_CASE("Every parameter round-trips formatted text, parses plain zero, and ig
     CHECK(textAfterParse(openclapper::params::kReverbGate, "Off") == "Off");
     CHECK(textAfterParse(openclapper::params::kReverbGate, "0") == "Off");
     CHECK(textAfterParse(openclapper::params::kEqLowFreq, "Cb2") == "B1");
-    CHECK(textAfterParse("key_low", "C4") == "60");
+    CHECK(textAfterParse("key_low", "C3") == "60");
     CHECK(textAfterParse("key_low", "0") == "0");
 
     std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());

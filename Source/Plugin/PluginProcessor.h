@@ -105,7 +105,7 @@ public:
     [[nodiscard]] int editorWidth() const noexcept { return editorWidth_.load(); }
     [[nodiscard]] int editorHeight() const noexcept { return editorHeight_.load(); }
 
-    /** Offline render of the current hit, using the same A4 audition as the editor. */
+    /** Offline render of the current hit, using the same C3 audition as the editor. */
     [[nodiscard]] juce::File renderHitWav(const juce::File& destination);
     void serviceLockIn();
     [[nodiscard]] bool isClapLockedIn() const noexcept;

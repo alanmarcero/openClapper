@@ -55,7 +55,7 @@ private:
     };
 
     PresetStepButton previous_{ "Previous", 1.0f }, next_{ "Next", -1.0f };
-    MidiCcPopupGuard<juce::TextButton> audition_{ "Audition A4" };
+    MidiCcPopupGuard<juce::TextButton> audition_{ "Audition C3" };
     MidiCcPopupGuard<juce::TextButton> lock_{ "Lock in" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lockAttachment_;
     suite::SuiteBar suite_;

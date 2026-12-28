@@ -430,7 +430,7 @@ void Waveform::refresh() {
 
     core::ClapSynth voice;
     voice.prepare(kSamplesPerMs * 1000);
-    voice.trigger(settings, 69, 1.0f);
+    voice.trigger(settings, core::kBaseNote, 1.0f);
     std::vector<core::StereoFrame> frames(static_cast<size_t>(durationMs_ * kSamplesPerMs));
     std::vector<core::StereoFrame> bursts(static_cast<size_t>(kHandsMs * kSamplesPerMs));
     std::ranges::for_each(std::views::iota(size_t{ 0 }, frames.size()), [&](size_t i) {
@@ -458,7 +458,7 @@ void Waveform::paint(juce::Graphics& g) {
     g.drawText("Clap waveform", caption, juce::Justification::centredLeft);
     g.setColour(theme::lilac);
     g.setFont(juce::FontOptions(14.0f));
-    g.drawText("Dry signal / A4", caption, juce::Justification::centredRight);
+    g.drawText("Dry signal / C3", caption, juce::Justification::centredRight);
 
     inner.removeFromTop(3);
     const auto ruler = inner.removeFromBottom(19);

@@ -295,6 +295,42 @@ TEST_CASE("ClapSynth tone pitch follows MIDI notes", "[core][synth]") {
     REQUIRE(diffSum > 1.0f);
 }
 
+TEST_CASE("C3 (MIDI 60) plays the untransposed clap and other notes transpose from it", "[core][synth][pitch]") {
+    REQUIRE(kBaseNote == 60);
+    const auto render = [](int note, float tracking) {
+        ClapSynth synth;
+        synth.prepare(48000.0);
+        ClapSynthSettings settings;
+        settings.preClapCount = 0;
+        settings.toneLevel = 0.0f;
+        settings.clickLevel = 0.0f;
+        settings.noiseDecayMs = 300.0f;
+        settings.noiseResonance = 0.85f;
+        settings.keyTracking = tracking;
+        std::vector<float> left, right;
+        synth.renderBlock(left, right, settings, 1.0f, note);
+        return left;
+    };
+    // Zero key tracking plays the root sound, so tracking must change nothing at the base note.
+    CHECK(render(kBaseNote, 1.0f) == render(kBaseNote, 0.0f));
+    CHECK(render(kBaseNote + 12, 1.0f) != render(kBaseNote + 12, 0.0f));
+
+    // The resonant noise tone sits at the base pitch on C3 and an octave higher on C4.
+    const auto energyAt = [](const std::vector<float>& buf, double hz) {
+        const double w = 2.0 * std::numbers::pi * hz / 48000.0;
+        double cosSum = 0.0, sinSum = 0.0;
+        for (size_t i = 480; i < std::min<size_t>(buf.size(), 9600); ++i) {
+            cosSum += buf[i] * std::cos(w * static_cast<double>(i));
+            sinSum += buf[i] * std::sin(w * static_cast<double>(i));
+        }
+        return cosSum * cosSum + sinSum * sinSum;
+    };
+    const auto base = render(kBaseNote, 1.0f);
+    const auto octaveUp = render(kBaseNote + 12, 1.0f);
+    CHECK(energyAt(base, kBasePitchHz) > energyAt(base, kBasePitchHz * 2.0) * 2.0);
+    CHECK(energyAt(octaveUp, kBasePitchHz * 2.0) > energyAt(octaveUp, kBasePitchHz) * 2.0);
+}
+
 TEST_CASE("ClapSynth tone pitch sweep changes the body at note onset", "[core][synth][pitch]") {
     const auto renderSweep = [](float pitchEnv) {
         ClapSynth synth;
@@ -617,7 +653,7 @@ TEST_CASE("Coupled 2-pole palm-cavity modal resonators decouple decay time from 
         settings.toneLPF = 520.0f;
 
         std::vector<float> left, right;
-        synth.renderBlock(left, right, settings, 1.0f, 57);
+        synth.renderBlock(left, right, settings, 1.0f, kBaseNote - 12); // 220 Hz body
         const auto dftPower = [&](double freqHz) {
             const size_t start = std::min<size_t>(3840, left.size());
             const size_t end = std::min<size_t>(10560, left.size());
@@ -960,7 +996,7 @@ TEST_CASE("ClapSynth noise resonance adds a pitched tone to the noise layer", "[
         std::vector<float> left, right;
         synth.renderBlock(left, right, s, 1.0f, midiNote);
 
-        const double targetHz = midiNoteToHz(midiNote);
+        const double targetHz = kBasePitchHz * std::exp2((midiNote - kBaseNote) / 12.0);
         const double w = 2.0 * std::numbers::pi * targetHz / sr;
         double cosSum = 0.0, sinSum = 0.0, totalEnergy = 0.0;
         const size_t start = 480;
@@ -975,9 +1011,9 @@ TEST_CASE("ClapSynth noise resonance adds a pitched tone to the noise layer", "[
         return toneEnergy / std::max(1.0e-12, totalEnergy);
     };
 
-    const double dryRatio = renderToneRatio(0.0f, 69);
-    const double resonantRatio = renderToneRatio(0.85f, 69);
-    const double shiftedRatio = renderToneRatio(0.85f, 76);
+    const double dryRatio = renderToneRatio(0.0f, kBaseNote);
+    const double resonantRatio = renderToneRatio(0.85f, kBaseNote);
+    const double shiftedRatio = renderToneRatio(0.85f, kBaseNote + 7);
 
     REQUIRE(resonantRatio > dryRatio * 4.0);
     REQUIRE(shiftedRatio > dryRatio * 4.0);

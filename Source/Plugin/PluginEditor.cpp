@@ -77,10 +77,10 @@ OpenClapperEditor::OpenClapperEditor(OpenClapperProcessor& instrument)
     midiCc_.bind(presets_, params::kPreset);
     previous_.setTooltip("Previous preset");
     next_.setTooltip("Next preset");
-    audition_.setTooltip("Play the current sound at A4.");
+    audition_.setTooltip("Play the current sound at C3.");
     previous_.setTitle("Previous preset");
     next_.setTitle("Next preset");
-    audition_.setTitle("Audition A4");
+    audition_.setTitle("Audition C3");
     previous_.onClick = [this] { stepPreset(-1); };
     next_.onClick = [this] { stepPreset(1); };
     audition_.onClick = [this] { processor_.triggerAudition(); };

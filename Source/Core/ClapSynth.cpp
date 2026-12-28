@@ -412,7 +412,10 @@ void ClapSynth::trigger(const ClapSynthSettings& settings, int midiNote, float v
     const auto spreadQuant = static_cast<uint32_t>(std::lround(std::clamp(settings.preClapSpreadMs, 0.0f, kMaxTimingOffsetMs) * 100.0f));
     const auto decayQuant = static_cast<uint32_t>(std::lround(std::clamp(settings.noiseDecayMs, 1.0f, 5000.0f) * 10.0f));
     const uint32_t timingSalt = (spreadQuant ^ (decayQuant * 0x27d4eb2dU)) * 0x165667b1U;
-    prngState_ = 0x9e3779b9U ^ (static_cast<uint32_t>(midiNote_) * 0x85ebca6bU) ^ (triggerCount_ * 0xc2b2ae35U) ^ timingSalt;
+    // Seed each note like the note that played the same pitch when A4 (69) was the base, so
+    // C3 renders sample-for-sample what A4 rendered before.
+    const auto seedNote = static_cast<uint32_t>(midiNote_ - kBaseNote + 69);
+    prngState_ = 0x9e3779b9U ^ (seedNote * 0x85ebca6bU) ^ (triggerCount_ * 0xc2b2ae35U) ^ timingSalt;
     if (prngState_ == 0) {
         prngState_ = 0x12345678U;
     }
@@ -425,9 +428,9 @@ void ClapSynth::trigger(const ClapSynthSettings& settings, int midiNote, float v
     const int maxOffsetSamples = std::max(0, static_cast<int>(std::lround(kMaxTimingOffsetMs * 0.001 * sampleRate_)));
 
     const float track = std::clamp(settings.keyTracking, 0.0f, 1.0f);
-    const float fromRoot = midiNoteToHz(midiNote_) / midiNoteToHz(69);
+    const float fromRoot = midiNoteToHz(midiNote_) / midiNoteToHz(kBaseNote);
     keyTrackingRatio_ = std::pow(std::max(fromRoot, 1.0e-4f), track);
-    const float trackedHz = midiNoteToHz(69) * keyTrackingRatio_;
+    const float trackedHz = kBasePitchHz * keyTrackingRatio_;
     const float baseFormantHz = std::clamp(1350.0f + trackedHz * 0.35f, 1000.0f, 2400.0f);
     std::ranges::for_each(std::views::iota(0, burstCount_), [&](int i) {
         const auto idx = static_cast<size_t>(i);
@@ -717,7 +720,7 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
         const float resonance = std::clamp(settings.noiseResonance, 0.0f, 1.0f);
         const float resQ = 2.5f + resonance * 19.5f;
         const float nyquistGuard = sr * 0.45f;
-        const float resFreq = std::clamp(midiNoteToHz(69) * keyTrackingRatio_ * bendRatio, 40.0f, nyquistGuard);
+        const float resFreq = std::clamp(kBasePitchHz * keyTrackingRatio_ * bendRatio, 40.0f, nyquistGuard);
         if (std::abs(resFreq - lastNoiseResFreq_) > 0.4f || std::abs(resQ - lastNoiseResQ_) > 0.02f) {
             lastNoiseResFreq_ = resFreq;
             lastNoiseResQ_ = resQ;
@@ -744,7 +747,7 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
             * std::exp(-std::max(0.0f, mainAge) / pitchDecaySamples);
         const float pitchRatio = std::exp2(pitchSemitones / 12.0f);
         const float nyquistGuard = static_cast<float>(sampleRate_) * 0.48f;
-        const float fundamental = std::clamp(midiNoteToHz(69) * keyTrackingRatio_ * pitchRatio * bendRatio,
+        const float fundamental = std::clamp(kBasePitchHz * keyTrackingRatio_ * pitchRatio * bendRatio,
                                              20.0f, nyquistGuard);
         const float toneQ = std::clamp(settings.toneQ, 0.5f, 12.0f);
         const float detuneL = std::exp2(-8.5f / 1200.0f);

@@ -85,6 +85,11 @@ struct ClapSynthSettings {
     return 440.0f * std::pow(2.0f, static_cast<float>(note - 69) / 12.0f);
 }
 
+// MIDI 60 (C3 in DAWs that call middle C "C3") plays the designed clap. Key tracking
+// transposes other notes from here, and the body sits at kBasePitchHz on this note.
+inline constexpr int kBaseNote = 60;
+inline constexpr float kBasePitchHz = 440.0f;
+
 // Biquad filter state
 struct BiquadState {
     float x1 = 0.0f;
@@ -269,7 +274,7 @@ public:
         std::vector<float>& rightOut,
         const ClapSynthSettings& settings,
         float velocity = 1.0f,
-        int midiNote = 69) noexcept;
+        int midiNote = kBaseNote) noexcept;
 
 private:
     [[nodiscard]] StereoFrame generateNoise(NoiseType type) noexcept;
@@ -278,7 +283,7 @@ private:
     bool isPlaying_ = false;
     float velocity_ = 1.0f;
     float keyTrackingRatio_ = 1.0f;
-    int midiNote_ = 69;
+    int midiNote_ = kBaseNote;
     uint32_t triggerCount_ = 0;
 
     int64_t totalSamplesPlayed_ = 0;
