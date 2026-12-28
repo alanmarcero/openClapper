@@ -215,7 +215,7 @@ jobs:
           git push origin HEAD:main
 
   release:
-    # Releases publish to the public -releases repo via ./release.sh.
+    # Tag pushes publish the GitHub Release in this repository.
     if: false
     needs: [macos, windows, linux]
     runs-on: ubuntu-latest

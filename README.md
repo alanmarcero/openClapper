@@ -2,7 +2,7 @@
 
 Pitched, four-layer clap synthesizer instrument plugin. Combines a multi-hand pre-clap flam, a MIDI-tuned resonant body, a shaped noise tail, and a transient layer with built-in effects, MIDI roll triggers, and multi-output routing.
 
-[Download latest release](https://github.com/alanmarcero/openClapper-releases/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
+[Download latest release](https://github.com/alanmarcero/openClapper/releases/latest) | [Install with OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest) | [All plugins](https://alanmarcero.com/plugins)
 
 ![openClapper](docs/screenshots/preview.png)
 
@@ -43,6 +43,27 @@ Effects view:
 MIDI and envelope view:
 
 ![openClapper MIDI and envelope view](assets/openClapper-performance.png)
+
+## Installation
+
+Recommended: install and keep the plugin updated with [OpenVST Manager](https://github.com/alanmarcero/alan-m-OpenVSTManager-releases/releases/latest).
+
+Manual install (Windows x64):
+
+1. Download `openClapper-Windows.zip` from the [latest release](https://github.com/alanmarcero/openClapper/releases/latest).
+2. Extract the formats you use:
+   - VST3: copy `openClapper.vst3` to `C:\Program Files\Common Files\VST3`.
+   - CLAP: copy `openClapper.clap` to `C:\Program Files\Common Files\CLAP`.
+   - LV2: copy `openClapper.lv2` to `C:\Program Files\Common Files\LV2`.
+   - Standalone: run `openClapper.exe` from any folder.
+3. Rescan plugins in your DAW.
+
+Standard plugin folders on other platforms (when using custom builds):
+
+- macOS VST3: `~/Library/Audio/Plug-Ins/VST3` or `/Library/Audio/Plug-Ins/VST3`
+- macOS AU: `~/Library/Audio/Plug-Ins/Components` or `/Library/Audio/Plug-Ins/Components`
+- macOS LV2: `~/Library/Audio/Plug-Ins/LV2` or `/Library/Audio/Plug-Ins/LV2`
+- Linux VST3 / LV2: `~/.vst3` and `~/.lv2`
 
 ## Formats and platforms
 
