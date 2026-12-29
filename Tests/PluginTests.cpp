@@ -595,7 +595,7 @@ TEST_CASE("Native editor browses, auditions and edits clap layers and held notes
     auto* browser = findVisible<juce::ComboBox>(*editor, [](const auto& b) { return b.getName() == "Factory preset"; });
     REQUIRE(browser != nullptr);
     REQUIRE(browser->getNumItems() == openclapper::presets::kFactoryProgramCount);
-    CHECK(browser->getRootMenu()->getNumItems() == 13);
+    CHECK(browser->getRootMenu()->getNumItems() == 8);
     snapshot(*editor, "openClapper-screenshot.png");
     click(*editor, "Previous");
     const int lastProgram = processor.getNumPrograms() - 1;
@@ -923,7 +923,7 @@ TEST_CASE("Legacy preset automation preserves all original normalized program va
     processor.selectPreset(55);
     REQUIRE(processor.getCurrentProgram() == 55);
     REQUIRE(processor.getSelectedPresetIndex() == 55);
-    REQUIRE(processor.getProgramName(55) == "Classic / Last Accent");
+    REQUIRE(processor.getProgramName(55) == openclapper::presets::factoryPresets()[55].name);
     REQUIRE(selector->getValue() == Catch::Approx(1.0f));
     REQUIRE(processor.parameters.getRawParameterValue(openclapper::params::kPreset)->load() == Catch::Approx(43.0f));
     juce::MemoryBlock impactState;

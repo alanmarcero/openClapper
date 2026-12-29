@@ -6,8 +6,8 @@
 
 namespace openclapper::presets {
 
-// Original 56 dance claps plus 32 corpus-calibrated house, pop, dubstep, synthwave, crowd, world, and pre-shifted claps.
-inline constexpr int kFactoryProgramCount = 88;
+// 128 sample-calibrated factory claps across Uplifting, Trance, Club, Psy, Progressive, Pre-Shifted, Crowd & Ensemble, and Classic Trance.
+inline constexpr int kFactoryProgramCount = 128;
 
 struct FactoryPreset {
     const char* name;

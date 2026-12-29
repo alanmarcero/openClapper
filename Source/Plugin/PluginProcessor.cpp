@@ -493,7 +493,7 @@ juce::ValueTree OpenClapperProcessor::captureSoundState() {
     state.setProperty("host_program", currentProgram_.load(), nullptr);
     state.setProperty("user_preset", userPresetName(), nullptr);
     state.setProperty("preset_edited", presetEdited_.load(), nullptr);
-    state.setProperty("clap_bank", 3, nullptr);
+    state.setProperty("clap_bank", 4, nullptr);
     return state;
 }
 
@@ -615,7 +615,7 @@ void OpenClapperProcessor::applySoundTree(const juce::ValueTree& incoming, Apply
     currentProgram_ = state.hasProperty("host_program")
         ? std::clamp(static_cast<int>(state.getProperty("host_program")), 0, factoryCount - 1)
         : legacyProgram;
-    selectedPreset_ = bank == 3
+    selectedPreset_ = bank == 4
         ? std::clamp(static_cast<int>(state.getProperty("selected_preset", currentProgram_.load())), -1, factoryCount - 1)
         : -1;
     setUserPresetName(state.getProperty("user_preset").toString());

@@ -64,7 +64,7 @@ OpenClapperEditor::OpenClapperEditor(OpenClapperProcessor& instrument)
     content_.setBounds(0, 0, kDesignWidth, kDesignHeight);
     presets_.setName("Factory preset");
     presets_.setTitle("Preset");
-    presets_.setTooltip("Choose a factory clap across six dance styles.");
+    presets_.setTooltip("Choose a factory clap across eight club and trance styles.");
     presets_.setTextWhenNothingSelected("Custom sound");
     presets_.onChange = [this] {
         if (presets_.getSelectedId() > 0) {

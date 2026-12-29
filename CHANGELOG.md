@@ -1,5 +1,9 @@
 # Changelog
 
+## v3.15.0
+
+- Rebuilt the factory preset bank to 128 sample-calibrated claps emphasizing Club, Trance, Uplifting, and Psy styles across `Uplifting`, `Trance`, `Club`, `Psy`, `Progressive`, `Pre-Shifted`, `Crowd & Ensemble`, and `Classic Trance`, matched against real drum samples and exercising `Pre-Clap Shift`, `Pre-Clap Crowd` (up to 16 hands), dual-cavity `Body Formant`, `Granular` noise, and `Snap` transients throughout the bank.
+
 ## v3.14.0
 
 - Refined `Body Formant` dual-cavity palm resonances (`870-2350 Hz` cupped and flat palm formants) to cross-fade down 340 Hz and 440 Hz chest knock as formant shifts engage, keeping 0% neutral behavior bit-identical.

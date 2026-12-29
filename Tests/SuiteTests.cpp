@@ -415,7 +415,7 @@ TEST_CASE("Older sessions keep the preset parameter when no host program was sto
     processor.setCurrentProgram(43);
     processor.selectPreset(55);
     auto legacy = processor.parameters.copyState();
-    legacy.setProperty("clap_bank", 3, nullptr);
+    legacy.setProperty("clap_bank", 4, nullptr);
     legacy.setProperty("selected_preset", 55, nullptr);
     legacy.removeProperty("host_program", nullptr);
     juce::MemoryBlock data;
