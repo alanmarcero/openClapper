@@ -6,8 +6,8 @@
 
 namespace openclapper::presets {
 
-// Clap, hat, and kick banks are 56 programs. The snare bank is 84.
-inline constexpr int kFactoryProgramCount = 56;
+// Original 56 dance claps plus 32 corpus-calibrated house, pop, dubstep, synthwave, crowd, world, and pre-shifted claps.
+inline constexpr int kFactoryProgramCount = 88;
 
 struct FactoryPreset {
     const char* name;

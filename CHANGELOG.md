@@ -1,5 +1,10 @@
 # Changelog
 
+## v3.14.0
+
+- Refined `Body Formant` dual-cavity palm resonances (`870-2350 Hz` cupped and flat palm formants) to cross-fade down 340 Hz and 440 Hz chest knock as formant shifts engage, keeping 0% neutral behavior bit-identical.
+- Expanded the factory preset bank from 56 to 88 claps across `House`, `Pop`, `Dubstep`, `Synthwave`, `Crowd`, `World`, and `Pre-Shifted` categories showcasing `Pre-Clap Shift`, `Pre-Clap Crowd` (up to 16 hands), `Body Formant`, `Granular` noise, and `Snap` transients while keeping slots 0-55 unchanged.
+
 ## v3.13.9
 
 - Cut real-time audio CPU demand by more than 2.4x under 24-voice polyphonic load, over 3x in musical backbeat/buildup grooves, and 12x at idle at 64-sample ASIO buffer sizes: refactored `ClapEngine` to voice-outer 64-sample sub-span processing with active-voice bitmasks, vectorized stereo noise, pre-clap, and body biquad cascades with 2-lane SSE2, replaced `DistortionShaper` and `ImpactSaturator` transcendental calls with a 512-knot cubic `LogCoshTable` and unrolled `Li2` Tape ADAA2 evaluation, added silent/settled bypasses across distortion, reverb, EQ, compressor, true-peak limiter FIR/window stages, and finished one-shot voice tails, cached raw parameter atomic pointers and MIDI CC masks, and enabled `ClangCL` `-O3` on Windows builds.

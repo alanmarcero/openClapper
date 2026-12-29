@@ -1188,17 +1188,17 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
             lastFormantQ_ = toneQ;
             const float amount = std::abs(palmFormant);
             const float keyScale = 0.85f + 0.15f * std::clamp(keyTrackingRatio_, 0.5f, 1.6f);
-            const float maxFormantHz = std::min(2300.0f, nyquistGuard);
-            const float cuppedHz = std::clamp((1010.0f + 180.0f * palmFormant) * keyScale, 850.0f, std::min(1380.0f, maxFormantHz));
-            const float flatHz = std::clamp((1900.0f + 350.0f * palmFormant) * keyScale, 1500.0f, maxFormantHz);
-            const float cavityQ = 1.8f + 2.6f * amount + 0.15f * std::min(toneQ, 8.0f);
-            computeBandpassCoeffs(std::clamp(cuppedHz * 0.96f, 850.0f, maxFormantHz), cavityQ, sampleRate_,
+            const float maxFormantHz = std::min(2350.0f, nyquistGuard);
+            const float cuppedHz = std::clamp((1020.0f + 150.0f * palmFormant) * keyScale, 870.0f, std::min(1380.0f, maxFormantHz));
+            const float flatHz = std::clamp((1920.0f + 340.0f * palmFormant) * keyScale, 1520.0f, maxFormantHz);
+            const float cavityQ = 1.85f + 2.65f * amount + 0.15f * std::min(toneQ, 8.0f);
+            computeBandpassCoeffs(std::clamp(cuppedHz * 0.96f, 860.0f, maxFormantHz), cavityQ, sampleRate_,
                                   palmCuppedCoeffsL_.b0, palmCuppedCoeffsL_.b1, palmCuppedCoeffsL_.b2, palmCuppedCoeffsL_.a1, palmCuppedCoeffsL_.a2);
-            computeBandpassCoeffs(std::clamp(cuppedHz * 1.04f, 850.0f, maxFormantHz), cavityQ, sampleRate_,
+            computeBandpassCoeffs(std::clamp(cuppedHz * 1.04f, 860.0f, maxFormantHz), cavityQ, sampleRate_,
                                   palmCuppedCoeffsR_.b0, palmCuppedCoeffsR_.b1, palmCuppedCoeffsR_.b2, palmCuppedCoeffsR_.a1, palmCuppedCoeffsR_.a2);
-            computeBandpassCoeffs(std::clamp(flatHz * 0.96f, 850.0f, maxFormantHz), cavityQ, sampleRate_,
+            computeBandpassCoeffs(std::clamp(flatHz * 0.96f, 860.0f, maxFormantHz), cavityQ, sampleRate_,
                                   palmFlatCoeffsL_.b0, palmFlatCoeffsL_.b1, palmFlatCoeffsL_.b2, palmFlatCoeffsL_.a1, palmFlatCoeffsL_.a2);
-            computeBandpassCoeffs(std::clamp(flatHz * 1.04f, 850.0f, maxFormantHz), cavityQ, sampleRate_,
+            computeBandpassCoeffs(std::clamp(flatHz * 1.04f, 860.0f, maxFormantHz), cavityQ, sampleRate_,
                                   palmFlatCoeffsR_.b0, palmFlatCoeffsR_.b1, palmFlatCoeffsR_.b2, palmFlatCoeffsR_.a1, palmFlatCoeffsR_.a2);
         }
         const float impulse = mainAge < 1.0f ? 2.2f : 0.0f;
@@ -1215,12 +1215,12 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
             * (0.70f * bloomMix);
         float formantL = 0.0f;
         float formantR = 0.0f;
-        if (std::abs(palmFormant) > 0.0005f) {
-            const float amount = std::abs(palmFormant);
+        const float formantAmount = std::abs(palmFormant);
+        if (formantAmount > 0.0005f) {
             const float negBias = std::max(0.0f, -palmFormant);
             const float posBias = std::max(0.0f, palmFormant);
-            const float cuppedGain = amount * (0.45f + 1.15f * negBias);
-            const float flatGain = amount * (0.45f + 1.20f * posBias);
+            const float cuppedGain = formantAmount * (0.32f + 1.65f * negBias);
+            const float flatGain = formantAmount * (0.28f + 1.65f * posBias);
             const float exciteWeight = 0.38f + 0.62f * knockEnv;
             const float exciteL = impulse * 0.35f + rawNoiseL * hzScale * exciteWeight;
             const float exciteR = impulse * 0.35f + rawNoiseR * hzScale * exciteWeight;
@@ -1233,14 +1233,15 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
         }
         float thumpL = 0.0f;
         float thumpR = 0.0f;
+        const float lowBoxTrim = 1.0f - 0.46f * formantAmount;
         if (impact > 0.001f && mainAge < 0.050f * sr) {
             impactLpL_ += impactLpCoeffL_ * (rawNoiseL * hzScale - impactLpL_);
             impactLpR_ += impactLpCoeffR_ * (rawNoiseR * hzScale - impactLpR_);
             const float thumpEnv = fastExpNeg(mainAge / (0.016f * sr));
-            thumpL = impactLpL_ * thumpEnv * impact * 2.2f;
-            thumpR = impactLpR_ * thumpEnv * impact * 2.2f;
+            thumpL = impactLpL_ * thumpEnv * impact * 2.2f * lowBoxTrim;
+            thumpR = impactLpR_ * thumpEnv * impact * 2.2f * lowBoxTrim;
         }
-        const float knockGain = 1.28f + 0.45f * std::min(toneQ, 6.0f) * (1.0f / 6.0f);
+        const float knockGain = (1.28f + 0.45f * std::min(toneQ, 6.0f) * (1.0f / 6.0f)) * (1.0f - 0.56f * formantAmount);
         toneSampleL = knockL * knockGain + bloomL + formantL + thumpL;
         toneSampleR = knockR * knockGain + bloomR + formantR + thumpR;
         if (impact > 0.001f && mainAge < 0.090f * sr) {

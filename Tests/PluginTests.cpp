@@ -224,7 +224,7 @@ TEST_CASE("Host program list matches the 56 factory claps in editor order", "[pl
     OpenClapperProcessor processor;
     const auto& bank = openclapper::presets::factoryPresets();
     REQUIRE(processor.getNumPrograms() == openclapper::presets::kFactoryProgramCount);
-    REQUIRE(bank.size() == 56);
+    REQUIRE(bank.size() == static_cast<size_t>(openclapper::presets::kFactoryProgramCount));
     for (int index = 0; index < processor.getNumPrograms(); ++index) {
         INFO(index);
         REQUIRE(processor.getProgramName(index) == bank[static_cast<size_t>(index)].name);
@@ -397,8 +397,17 @@ TEST_CASE("Factory claps use the limiter as a ceiling and stay distinct", "[plug
             if (frame >= onsetThreshold) { onset = i; break; }
         }
         const int latency = processor.getLatencySamples();
-        REQUIRE(onset - latency <= static_cast<int>(rate * 0.001));
-        REQUIRE(peakIndex - latency <= static_cast<int>(rate * 0.004));
+        const float preShiftSec = processor.parameters.getRawParameterValue(openclapper::params::kPreShift)->load() * 0.001f;
+        const float crowd = processor.parameters.getRawParameterValue(openclapper::params::kCrowdDensity)->load();
+        if (preShiftSec > 0.0f) {
+            REQUIRE(onset - latency < static_cast<int>(rate * preShiftSec * 0.6));
+            REQUIRE(peakIndex - latency >= static_cast<int>(rate * preShiftSec * 0.8));
+            REQUIRE(peakIndex - latency <= static_cast<int>(rate * (preShiftSec + 0.008)));
+        }
+        if (preShiftSec <= 0.0f) {
+            REQUIRE(onset - latency <= static_cast<int>(rate * (0.001 + 0.003 * crowd)));
+            REQUIRE(peakIndex - latency <= static_cast<int>(rate * (0.004 + 0.018 * crowd)));
+        }
 
         constexpr int nfft = 4096;
         double weighted = 0.0;
@@ -585,12 +594,13 @@ TEST_CASE("Native editor browses, auditions and edits clap layers and held notes
     editor->setVisible(true);
     auto* browser = findVisible<juce::ComboBox>(*editor, [](const auto& b) { return b.getName() == "Factory preset"; });
     REQUIRE(browser != nullptr);
-    REQUIRE(browser->getNumItems() == 56);
-    CHECK(browser->getRootMenu()->getNumItems() == 6);
+    REQUIRE(browser->getNumItems() == openclapper::presets::kFactoryProgramCount);
+    CHECK(browser->getRootMenu()->getNumItems() == 13);
     snapshot(*editor, "openClapper-screenshot.png");
     click(*editor, "Previous");
-    REQUIRE(processor.getSelectedPresetIndex() == 55);
-    REQUIRE(processor.getCurrentProgram() == 55);
+    const int lastProgram = processor.getNumPrograms() - 1;
+    REQUIRE(processor.getSelectedPresetIndex() == lastProgram);
+    REQUIRE(processor.getCurrentProgram() == lastProgram);
     click(*editor, "Next");
     REQUIRE(processor.getSelectedPresetIndex() == 0);
     browser->setSelectedId(13, juce::sendNotificationSync);

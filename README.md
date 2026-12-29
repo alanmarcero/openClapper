@@ -25,7 +25,7 @@ Additional workflow and routing features:
 - Multi-output bus layout provides the main stereo Output plus four auxiliary stereo buses (Body, Noise, Transient, Pre-clap) tapped before shared effects and stereo width.
 - Lock in renders the current clap hit into an internal buffer and plays back that frozen sample until toggled off.
 - Drag WAV exports the current clap directly into a DAW track or folder. Audition C3 previews the sound from any page.
-- 56 read-only factory presets span six styles (16 Uplifting, plus 8 each in Rolling, Progressive, Psy, Tech, and Classic), alongside a Patch Library browser and Setup / Extended Settings. User presets save, rename, delete, search, and favorite under `~/Documents/Alan Marcero/openClapper/Presets`.
+- 88 read-only factory presets span 13 styles (16 Uplifting, 8 each in Rolling, Progressive, Psy, Tech, and Classic, plus 32 calibrated presets across House, Pop, Dubstep, Synthwave, Crowd, World, and Pre-Shifted), alongside a Patch Library browser and Setup / Extended Settings. User presets save, rename, delete, search, and favorite under `~/Documents/Alan Marcero/openClapper/Presets`.
 - Undo/Redo (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z) and A/B compare slots with copy actions.
 - Right-click (or Alt-click) any parameter control to assign MIDI CC 0-127, open the Value submenu, or toggle Lock Param across preset loads. Default MIDI CCs remain supported when unmapped: CC 7 (master volume), CC 74 (noise brightness), CC 120 (all sound off), CC 121 (reset controllers), and CC 123 (all notes off).
 - Fixed-aspect resizable editor window with session-saved scale and beat-synced hand indicator.
