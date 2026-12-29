@@ -78,6 +78,7 @@ private:
     std::array<float, 160> handsUpper_{}, handsLower_{}, burstsUpper_{}, burstsLower_{};
     juce::String handsCaption_;
     int durationMs_ = 200;
+    int handsMs_ = 10;
 };
 
 // Output peak in dBFS with a 1 s hold, the output ceiling mark, limiter gain reduction and a clip latch.

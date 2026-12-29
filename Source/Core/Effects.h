@@ -8,12 +8,63 @@
 
 namespace openclapper::core {
 
+namespace detail {
+
+struct LogCoshTable {
+    static constexpr int kEntries = 512;
+    static constexpr double kMaxU = 10.24;
+    static constexpr double kStep = kMaxU / static_cast<double>(kEntries);
+    static constexpr double kInvStep = 1.0 / kStep;
+
+    struct Knot {
+        double f1 = 0.0;
+        double f0 = 0.0;
+        double c2 = 0.0;
+        double c3 = 0.0;
+    };
+
+    std::array<Knot, kEntries + 1> knots{};
+
+    LogCoshTable() noexcept {
+        for (int i = 0; i <= kEntries; ++i) {
+            const double u = static_cast<double>(i) * kStep;
+            const double e = std::exp(-2.0 * u);
+            const double t = (1.0 - e) / (1.0 + e);
+            const double sech2 = 1.0 - t * t;
+            knots[static_cast<size_t>(i)] = {
+                u + std::log1p(e) - std::numbers::ln2,
+                t,
+                0.5 * sech2,
+                (-t * sech2) * (1.0 / 3.0)
+            };
+        }
+    }
+};
+
+inline const LogCoshTable kLogCoshTable{};
+
+[[nodiscard]] inline double fastTanhD(double x) noexcept {
+    const double u = std::abs(x);
+    if (u >= LogCoshTable::kMaxU)
+        return x >= 0.0 ? 1.0 : -1.0;
+    const int idx = static_cast<int>(u * LogCoshTable::kInvStep);
+    const double du = u - static_cast<double>(idx) * LogCoshTable::kStep;
+    const auto& k = kLogCoshTable.knots[static_cast<size_t>(idx)];
+    const double mag = k.f0 + du * (2.0 * k.c2 + du * 3.0 * k.c3);
+    return x >= 0.0 ? mag : -mag;
+}
+
+} // namespace detail
+
 [[nodiscard]] inline double logCosh(double u) noexcept {
     const double absU = std::abs(u);
-    if (absU > 20.0) {
+    if (absU >= detail::LogCoshTable::kMaxU) {
         return absU - std::numbers::ln2;
     }
-    return absU + std::log1p(std::exp(-2.0 * absU)) - std::numbers::ln2;
+    const int idx = static_cast<int>(absU * detail::LogCoshTable::kInvStep);
+    const double du = absU - static_cast<double>(idx) * detail::LogCoshTable::kStep;
+    const auto& k = detail::kLogCoshTable.knots[static_cast<size_t>(idx)];
+    return k.f1 + du * (k.f0 + du * (k.c2 + du * k.c3));
 }
 
 [[nodiscard]] inline double adaaTanh1(double u, double& prevU, double& prevF1) noexcept {
@@ -27,7 +78,7 @@ namespace openclapper::core {
     if (std::abs(du) > 1.0e-5) {
         return (f1 - prevIntegral) / du;
     }
-    return std::tanh(mid);
+    return detail::fastTanhD(mid);
 }
 
 // 2-branch polyphase IIR half-band 2x oversampler with matched branch group delay.
@@ -75,6 +126,24 @@ struct PolyphaseHalfband2x {
         return 0.5 * (dn0 + dn1);
     }
 };
+
+[[nodiscard]] inline float readHermiteCircularPow2(
+    const float* buffer, size_t mask, double delaySamples, size_t writePos) noexcept {
+    const double readPos = static_cast<double>(writePos + mask + 1) - delaySamples;
+    const size_t base = static_cast<size_t>(readPos);
+    const float frac = static_cast<float>(readPos - static_cast<double>(base));
+
+    const float y0 = buffer[(base - 1) & mask];
+    const float y1 = buffer[base & mask];
+    const float y2 = buffer[(base + 1) & mask];
+    const float y3 = buffer[(base + 2) & mask];
+
+    const float c0 = y1;
+    const float c1 = 0.5f * (y2 - y0);
+    const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+    const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+    return ((c3 * frac + c2) * frac + c1) * frac + c0;
+}
 
 [[nodiscard]] inline float readHermiteCircular(const std::vector<float>& buffer, double delaySamples, size_t writePos) noexcept {
     const int bufSize = static_cast<int>(buffer.size());
@@ -140,6 +209,18 @@ private:
     double dcY_ = 0.0;
     std::array<float, 32> wetDelay_{};
     size_t wetWrite_ = 0;
+    int silentSamples_ = 64;
+
+    float cachedDrive_ = -1.0f;
+    float cachedTone_ = -10.0f;
+    double cachedRate_ = -1.0;
+    int cachedCoeffType_ = -1;
+    double totalScale_ = 1.0;
+    float compGain_ = 1.0f;
+    float toneAlpha_ = 0.0f;
+    double dcPole_ = 0.9967;
+    size_t lagWhole_ = 0;
+    float lagFrac_ = 0.0f;
 };
 
 // ============================================================================
@@ -166,6 +247,12 @@ public:
 private:
     double sampleRate_ = 48000.0;
     float envelopeDb_ = -100.0f;
+    float cachedAttackMs_ = -1.0f;
+    float cachedReleaseMs_ = -1.0f;
+    float cachedMakeupDb_ = -100.0f;
+    float attackCoeff_ = 0.0f;
+    float releaseCoeff_ = 0.0f;
+    float makeupLin_ = 1.0f;
 };
 
 // ============================================================================
@@ -197,7 +284,11 @@ private:
         double z1L = 0.0, z2L = 0.0, z1R = 0.0, z2R = 0.0;
         float smoothedLogFreq = 0.0f;
         float smoothedDb = 0.0f;
+        float lastTargetHz = -1.0f;
+        float lastTargetLogFreq = 0.0f;
         bool initialized = false;
+        bool settled = false;
+        bool isUnity = true;
     };
 
     void updateBand(Band& band, BandType type, float minHz, float maxHz, float targetHz, float targetDb) noexcept;
@@ -249,6 +340,13 @@ private:
     size_t minPos_ = 0;
     size_t smoothPos_ = 0;
     float envGain_ = 1.0f;
+    int tpHotCountdown_ = 0;
+    int minNonOneCount_ = 0;
+    int smoothNonOneCount_ = 0;
+    float cachedCeilingDb_ = -100.0f;
+    float cachedReleaseMs_ = -1.0f;
+    float ceiling_ = 1.0f;
+    float releaseCoeff_ = 0.0f;
 };
 
 // ============================================================================

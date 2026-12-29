@@ -55,10 +55,12 @@ public:
     {
         if (raw == nullptr)
             return 0.0f;
+        if (!hasAnyOverride_.load(std::memory_order_relaxed))
+            return raw->load(std::memory_order_relaxed);
         const auto found = byRaw_.find(raw);
         if (found != byRaw_.end())
             return found->second->effectiveValue();
-        return raw->load();
+        return raw->load(std::memory_order_relaxed);
     }
 
     float valueFor(juce::StringRef id) const noexcept
@@ -82,6 +84,7 @@ public:
     {
         if (auto *entry = find(id)) {
             entry->binding.store({std::clamp(cc, -1, 127), kUnsetValue});
+            rebuildMappedMask();
             revision_.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -110,9 +113,10 @@ public:
     {
         if (cc < 0 || cc > 127)
             return false;
-        return std::any_of(entries_.begin(), entries_.end(), [cc](const auto &entry) {
-            return entry->binding.load().cc == cc;
-        });
+        const auto mask = cc < 64
+            ? mappedCcLo_.load(std::memory_order_relaxed)
+            : mappedCcHi_.load(std::memory_order_relaxed);
+        return ((mask >> (cc & 63)) & 1ULL) != 0ULL;
     }
 
     // Interactive Wiggle-to-Learn: arms one parameter to bind the next incoming CC.
@@ -161,6 +165,7 @@ public:
         const int learnIdx = learnIndex_.exchange(-1, std::memory_order_acq_rel);
         if (learnIdx >= 0 && learnIdx < static_cast<int>(entries_.size())) {
             entries_[static_cast<size_t>(learnIdx)]->binding.store({cc, kUnsetValue});
+            rebuildMappedMask();
             revision_.fetch_add(1, std::memory_order_relaxed);
         }
 
@@ -178,8 +183,10 @@ public:
                 shaped = std::pow(std::clamp(shaped, 0.0f, 1.0f), std::pow(2.5f, -rng.curve));
             const float norm = std::clamp(rng.minNorm + shaped * (rng.maxNorm - rng.minNorm), 0.0f, 1.0f);
             const float mapped = entry->parameter.convertFrom0to1(norm);
-            if (entry->binding.compare_exchange_strong(binding, {cc, mapped}))
+            if (entry->binding.compare_exchange_strong(binding, {cc, mapped})) {
+                hasAnyOverride_.store(true, std::memory_order_relaxed);
                 applied = true;
+            }
         }
         if (applied)
             revision_.fetch_add(1, std::memory_order_relaxed);
@@ -200,6 +207,7 @@ public:
     {
         for (const auto &entry : entries_)
             entry->clearOverride();
+        hasAnyOverride_.store(false, std::memory_order_relaxed);
         revision_.fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -317,6 +325,8 @@ public:
             if (!externalLocks)
                 entry->locked.store(false, std::memory_order_relaxed);
         }
+        hasAnyOverride_.store(false, std::memory_order_relaxed);
+        rebuildMappedMask();
         for (const auto &mapping : state.getChildWithName("MidiCcMappings")) {
             if (!mapping.hasType("Mapping"))
                 continue;
@@ -364,6 +374,8 @@ public:
             entry->binding.store({-1, kUnsetValue});
             entry->range.store({0.0f, 1.0f, 0.0f, false});
         }
+        hasAnyOverride_.store(false, std::memory_order_relaxed);
+        rebuildMappedMask();
         for (const auto &mapping : tree.getChildWithName("MidiCcMappings")) {
             if (!mapping.hasType("Mapping"))
                 continue;
@@ -750,6 +762,21 @@ private:
         entry.parameter.endChangeGesture();
     }
 
+    void rebuildMappedMask() noexcept
+    {
+        std::uint64_t lo = 0;
+        std::uint64_t hi = 0;
+        for (const auto &entry : entries_) {
+            const int cc = entry->binding.load(std::memory_order_relaxed).cc;
+            if (cc >= 0 && cc < 64)
+                lo |= (1ULL << cc);
+            else if (cc >= 64 && cc < 128)
+                hi |= (1ULL << (cc - 64));
+        }
+        mappedCcLo_.store(lo, std::memory_order_relaxed);
+        mappedCcHi_.store(hi, std::memory_order_relaxed);
+    }
+
     Entry *find(juce::StringRef id) const noexcept
     {
         const auto found = byId_.find(id);
@@ -758,6 +785,9 @@ private:
 
     juce::AudioProcessor &processor_;
     std::atomic<std::uint32_t> revision_{0};
+    std::atomic<bool> hasAnyOverride_{false};
+    std::atomic<std::uint64_t> mappedCcLo_{0};
+    std::atomic<std::uint64_t> mappedCcHi_{0};
     std::atomic<int> learnIndex_{-1};
     float copiedNorm_ = 0.0f;
     bool hasCopiedNorm_ = false;

@@ -110,7 +110,7 @@ TEST_CASE("Every float parameter reads back the text it shows", "[plugin][parame
     std::ranges::for_each(processor.getParameters(), [&](juce::AudioProcessorParameter* parameter) {
         if (auto* ranged = dynamic_cast<juce::AudioParameterFloat*>(parameter)) floats.push_back(ranged);
     });
-    REQUIRE(floats.size() == 59);
+    REQUIRE(floats.size() == 62);
     constexpr std::array positions{ 0.0f, 0.1f, 0.25f, 0.5f, 0.75f, 0.9f, 1.0f };
     std::vector<std::string> mismatches;
     std::ranges::for_each(floats, [&](juce::RangedAudioParameter* parameter) {
@@ -1338,7 +1338,7 @@ TEST_CASE("Every RangedAudioParameter can be locked, persists in state, and surv
         REQUIRE(ranged != nullptr);
         preset5Values.emplace_back(ranged->getParameterID(), ranged->getValue());
     }
-    REQUIRE(preset5Values.size() == 83);
+    REQUIRE(preset5Values.size() == 86);
 
     OpenClapperProcessor processor;
     std::vector<std::pair<juce::String, float>> lockedTargets;
@@ -1849,5 +1849,119 @@ TEST_CASE("Capture Wave 2 high-resolution renders across tabs, overlays, and siz
         REQUIRE(stream.openedOk());
         REQUIRE(juce::PNGImageFormat().writeImageToStream(image, stream));
         press("Library");
+    });
+}
+
+TEST_CASE("Pre-shift, crowd density, palm formant, Granular noise, and Snap click wire through parameters, presets, and engine",
+          "[plugin][parameters][corpus]") {
+    using namespace openclapper;
+    OpenClapperProcessor processor;
+
+    auto* preShift = processor.parameters.getParameter(params::kPreShift);
+    auto* crowd = processor.parameters.getParameter(params::kCrowdDensity);
+    auto* formant = processor.parameters.getParameter(params::kPalmFormant);
+    auto* noiseChoice = dynamic_cast<juce::AudioParameterChoice*>(processor.parameters.getParameter(params::kNoiseType));
+    auto* clickChoice = dynamic_cast<juce::AudioParameterChoice*>(processor.parameters.getParameter(params::kClickType));
+    REQUIRE(preShift != nullptr);
+    REQUIRE(crowd != nullptr);
+    REQUIRE(formant != nullptr);
+    REQUIRE(noiseChoice != nullptr);
+    REQUIRE(clickChoice != nullptr);
+
+    CHECK(preShift->getText(preShift->convertTo0to1(0.0f), 32) == "0.0 ms");
+    CHECK(preShift->convertFrom0to1(preShift->getValueForText("0.0 ms")) == Catch::Approx(0.0f));
+    CHECK(preShift->getText(preShift->convertTo0to1(85.0f), 32) == "85 ms");
+    CHECK(crowd->getText(crowd->convertTo0to1(0.0f), 32) == "0%");
+    CHECK(crowd->getText(crowd->convertTo0to1(0.75f), 32) == "75%");
+    CHECK(formant->getText(formant->convertTo0to1(0.0f), 32) == "0%");
+    CHECK(formant->getText(formant->convertTo0to1(-0.65f), 32) == "-65%");
+    CHECK(formant->getText(formant->convertTo0to1(0.65f), 32) == "+65%");
+
+    REQUIRE(noiseChoice->choices.size() == 5);
+    CHECK(noiseChoice->choices[4] == "Granular");
+    REQUIRE(clickChoice->choices.size() == 4);
+    CHECK(clickChoice->choices[3] == "Snap");
+
+    performanceValue(processor, params::kPreShift, 36.5f);
+    performanceValue(processor, params::kCrowdDensity, 0.8f);
+    performanceValue(processor, params::kPalmFormant, -0.55f);
+    performanceValue(processor, params::kNoiseType, 4.0f);
+    performanceValue(processor, params::kClickType, 3.0f);
+
+    const auto read = params::readSettings(processor.parameters);
+    CHECK(read.synth.preShiftMs == Catch::Approx(36.5f).margin(0.11f));
+    CHECK(read.synth.crowdDensity == Catch::Approx(0.8f));
+    CHECK(read.synth.palmFormant == Catch::Approx(-0.55f));
+    CHECK(read.synth.noiseType == core::NoiseType::Granular);
+    CHECK(read.synth.clickType == core::ClickType::Snap);
+    CHECK(performanceRender(processor, core::kBaseNote, 1.0f) > 0.05f);
+
+    // Selecting a factory preset resets unlocked corpus parameters to their neutral 0.0f defaults.
+    processor.selectPreset(0);
+    const auto resetSettings = params::readSettings(processor.parameters);
+    CHECK(resetSettings.synth.preShiftMs == Catch::Approx(0.0f));
+    CHECK(resetSettings.synth.crowdDensity == Catch::Approx(0.0f));
+    CHECK(resetSettings.synth.palmFormant == Catch::Approx(0.0f));
+}
+
+TEST_CASE("Layers UI, dimming, waveform duration, hands caption, and hit targets stay valid across pages and sizes",
+          "[plugin][gui][corpus]") {
+    using namespace openclapper;
+    OpenClapperProcessor processor;
+
+    CHECK(ui::inactiveReason(processor.parameters, params::kPreShift).isEmpty());
+    CHECK(ui::inactiveReason(processor.parameters, params::kCrowdDensity).isEmpty());
+    CHECK(ui::inactiveReason(processor.parameters, params::kPalmFormant).isEmpty());
+
+    performanceValue(processor, "pre_mute", 1.0f);
+    CHECK(ui::inactiveReason(processor.parameters, params::kPreShift).contains("Pre-clap layer is muted"));
+    CHECK(ui::inactiveReason(processor.parameters, params::kCrowdDensity).contains("Pre-clap layer is muted"));
+    CHECK(ui::inactiveReason(processor.parameters, params::kPalmFormant).isEmpty());
+    performanceValue(processor, "pre_mute", 0.0f);
+
+    performanceValue(processor, "body_mute", 1.0f);
+    CHECK(ui::inactiveReason(processor.parameters, params::kPalmFormant).contains("Body layer is muted"));
+    CHECK(ui::inactiveReason(processor.parameters, params::kPreShift).isEmpty());
+    performanceValue(processor, "body_mute", 0.0f);
+
+    core::ClapSynthSettings wfSettings;
+    wfSettings.noiseAttackMs = 0.0f;
+    wfSettings.noiseHoldMs = 0.0f;
+    wfSettings.noiseDecayMs = 100.0f;
+    wfSettings.toneDecayMs = 30.0f;
+    wfSettings.preClapCount = 3;
+    wfSettings.preShiftMs = 65.0f;
+    CHECK(ui::waveformDurationMs(wfSettings) == 200);
+    CHECK(ui::handsCaption(wfSettings) == "3 bursts, -65 ms");
+    wfSettings.crowdDensity = 1.0f;
+    wfSettings.preClapCount = 5;
+    CHECK(ui::handsCaption(wfSettings) == "16 hands, -65 ms");
+    wfSettings.preShiftMs = 0.0f;
+    CHECK(ui::handsCaption(wfSettings).startsWith("16 hands, "));
+
+    // Render waveform and check all interactive targets >= 44x36 across all pages and sizes with extreme pre-shift & crowd.
+    performanceValue(processor, params::kPreShift, 85.0f);
+    performanceValue(processor, params::kCrowdDensity, 1.0f);
+    performanceValue(processor, params::kPalmFormant, 0.75f);
+    performanceValue(processor, params::kNoiseDecay, 20.0f);
+    performanceValue(processor, params::kToneDecay, 15.0f);
+    performanceValue(processor, params::kNoiseType, 4.0f);
+    performanceValue(processor, params::kClickType, 3.0f);
+
+    std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
+    REQUIRE(editor != nullptr);
+    editor->setVisible(true);
+
+    const std::array<std::pair<int, int>, 3> sizes{{ { 756, 608 }, { 1080, 868 }, { 1512, 1215 } }};
+    const std::array<const char*, 4> pages{ "Clap", "Layers", "Effects", "MIDI" };
+    std::ranges::for_each(sizes, [&](const auto& sz) {
+        editor->setSize(sz.first, sz.second);
+        std::ranges::for_each(pages, [&](const char* page) {
+            click(*editor, page);
+            refreshCards(*editor);
+            checkTargets(*editor, *editor);
+            const auto image = editor->createComponentSnapshot(editor->getLocalBounds());
+            REQUIRE(image.isValid());
+        });
     });
 }

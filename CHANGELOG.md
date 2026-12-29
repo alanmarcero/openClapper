@@ -1,5 +1,10 @@
 # Changelog
 
+## v3.13.9
+
+- Cut real-time audio CPU demand by more than 2.4x under 24-voice polyphonic load, over 3x in musical backbeat/buildup grooves, and 12x at idle at 64-sample ASIO buffer sizes: refactored `ClapEngine` to voice-outer 64-sample sub-span processing with active-voice bitmasks, vectorized stereo noise, pre-clap, and body biquad cascades with 2-lane SSE2, replaced `DistortionShaper` and `ImpactSaturator` transcendental calls with a 512-knot cubic `LogCoshTable` and unrolled `Li2` Tape ADAA2 evaluation, added silent/settled bypasses across distortion, reverb, EQ, compressor, true-peak limiter FIR/window stages, and finished one-shot voice tails, cached raw parameter atomic pointers and MIDI CC masks, and enabled `ClangCL` `-O3` on Windows builds.
+- Added `Pre-Clap Shift` (0 to 85 ms pre-beat flam and aspirated scoop lead-in), `Pre-Clap Crowd` (up to 16 staggered ensemble hands), `Body Formant` (-100% to +100% cupped/flat palm cavity resonance), `Granular` noise texture, and `Snap` transient mode.
+
 ## v3.13.8
 
 - C3 (MIDI 60) now plays the designed clap, and key tracking transposes other notes from C3. The base note was A4 (MIDI 69), so C3 played the clap nine semitones low.

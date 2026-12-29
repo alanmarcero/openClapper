@@ -130,10 +130,14 @@ double OpenClapperProcessor::getTailLengthSeconds() const {
 
     const double burstCount = value(openclapper::params::kPreBursts);
     const double spreadMs = value(openclapper::params::kPreSpread);
-    const double mainStartMs = burstCount * std::max(0.0, spreadMs);
-    const double burstTailMs = burstCount > 0.0
-        ? mainStartMs + value(openclapper::params::kPreDecay) * 4.0
-        : 0.0;
+    const bool oneShot = value("amp_enabled") <= 0.5f;
+    const double rawPreShiftMs = std::max(0.0, static_cast<double>(value(openclapper::params::kPreShift)));
+    const double preShiftMs = oneShot ? rawPreShiftMs : 0.0;
+    const double crowdWindowMs = static_cast<double>(value(openclapper::params::kCrowdDensity)) * 30.0;
+    const double mainStartMs = preShiftMs + burstCount * std::max(0.0, spreadMs);
+    const double activeBurstTailMs = std::max(mainStartMs, crowdWindowMs) + value(openclapper::params::kPreDecay) * 4.0;
+    const bool hasBursts = burstCount > 0.0 || preShiftMs > 0.0 || crowdWindowMs > 0.0;
+    const double burstTailMs = hasBursts ? activeBurstTailMs : 0.0;
     const double noiseTailMs = value(openclapper::params::kNoiseAttack)
         + value(openclapper::params::kNoiseHold)
         + value(openclapper::params::kNoiseDecay) * 4.0;
@@ -221,7 +225,7 @@ void OpenClapperProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         freezePlayhead_.store(-1.0);
     }
 
-    auto settings = openclapper::params::readSettings(parameters, &midiCc);
+    auto settings = openclapper::params::readSettings(paramRefs_, &midiCc);
     settings.zeroLatency = rt.zeroLatencyMode;
     settings.synth.pitchBendSemitones = pitchBendSemis_;
     if (!std::isfinite(transport.bpm) || transport.bpm <= 0.0) transport.bpm = 138.0;
@@ -241,21 +245,35 @@ void OpenClapperProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
         if (position.ppqPosition) *position.ppqPosition += offset * beatsPerSample;
         return position;
     };
+    std::array<int, 8> componentBusChannels;
+    componentBusChannels.fill(-1);
+    bool anyAuxEnabled = false;
+    for (int bus = 1; bus < getBusCount(false) && bus <= 4; ++bus) {
+        if (!getBus(false, bus)->isEnabled()) continue;
+        for (int channel = 0; channel < 2; ++channel) {
+            const int idx = getChannelIndexInProcessBlockBuffer(false, bus, channel);
+            if (idx >= 0 && idx < numChannels) {
+                componentBusChannels[static_cast<size_t>((bus - 1) * 2 + channel)] = idx;
+                anyAuxEnabled = true;
+            }
+        }
+    }
+
     float blockPeak = 0.0f;
     float blockLimiterGain = 1.0f;
     const auto render = [&](int start, int end) {
         if (end <= start) return;
         std::array<float*, 2> main{buffer.getWritePointer(0, start), buffer.getWritePointer(1, start)};
         std::array<float*, 8> components{};
-        for (int bus = 1; bus < getBusCount(false) && bus <= 4; ++bus) {
-            if (!getBus(false, bus)->isEnabled()) continue;
-            for (int channel = 0; channel < 2; ++channel) {
-                const int idx = getChannelIndexInProcessBlockBuffer(false, bus, channel);
-                if (idx >= 0 && idx < numChannels)
-                    components[static_cast<size_t>((bus - 1) * 2 + channel)] = buffer.getWritePointer(idx, start);
+        if (anyAuxEnabled) {
+            for (size_t c = 0; c < 8; ++c) {
+                const int idx = componentBusChannels[c];
+                if (idx >= 0)
+                    components[c] = buffer.getWritePointer(idx, start);
             }
         }
-        engine_.process(settings, eventTransport(start), {}, main.data(), 2, end - start, {}, components);
+        engine_.process(settings, eventTransport(start), {}, main.data(), 2, end - start, {},
+                        anyAuxEnabled ? std::span<float* const>(components) : std::span<float* const>{});
         blockPeak = std::max(blockPeak, engine_.currentPeak());
         blockLimiterGain = std::min(blockLimiterGain, engine_.currentLimiterGain());
     };
@@ -299,7 +317,7 @@ void OpenClapperProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
                 if (total > 0 && target >= 0 && target < total) {
                     pendingMidiProgram_.store(target, std::memory_order_release);
                     midiCc.clearPerformance();
-                    settings = openclapper::params::readSettings(parameters, &midiCc);
+                    settings = openclapper::params::readSettings(paramRefs_, &midiCc);
                     settings.zeroLatency = rt.zeroLatencyMode;
                     settings.synth.pitchBendSemitones = pitchBendSemis_;
                 }
@@ -320,7 +338,7 @@ void OpenClapperProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
             if (ccNum == 121) {
                 midiCc.clearPerformance();
                 pitchBendSemis_ = 0.0f;
-                settings = openclapper::params::readSettings(parameters, &midiCc);
+                settings = openclapper::params::readSettings(paramRefs_, &midiCc);
                 settings.zeroLatency = rt.zeroLatencyMode;
                 settings.synth.pitchBendSemitones = 0.0f;
                 const openclapper::core::MidiCcEvent cc{0, 121, 0};
@@ -329,7 +347,7 @@ void OpenClapperProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::
                 continue;
             }
             if (midiCc.applyCc(ccNum, ccVal)) {
-                settings = openclapper::params::readSettings(parameters, &midiCc);
+                settings = openclapper::params::readSettings(paramRefs_, &midiCc);
                 settings.zeroLatency = rt.zeroLatencyMode;
                 settings.synth.pitchBendSemitones = pitchBendSemis_;
             } else {
@@ -824,7 +842,7 @@ juce::AudioBuffer<float> OpenClapperProcessor::renderHitBuffer(double& sampleRat
 
     openclapper::core::ClapEngine engine;
     engine.prepare(sampleRate);
-    auto settings = openclapper::params::readSettings(parameters, &midiCc);
+    auto settings = openclapper::params::readSettings(paramRefs_, &midiCc);
     settings.effects.outputGainDb = outputGainDb;
     openclapper::core::Transport transport;
     transport.bpm = 138.0;

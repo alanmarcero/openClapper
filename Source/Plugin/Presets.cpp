@@ -90,9 +90,10 @@ FactoryPreset makePreset(const Clap& clap) {
     auto values = std::vector<std::pair<juce::String, float>>{
         {kPreBursts, static_cast<float>(clap.bursts)}, {kPreSpread, clap.spacingMs}, {kPreDecay, clap.burstDecayMs},
         {kPreJitter, clap.jitter}, {kFlamSpread, clap.pan}, {kPreLevel, clap.preLevel},
+        {kPreShift, 0.0f}, {kCrowdDensity, 0.0f},
         {kToneQ, clap.resonance}, {kToneDecay, clap.bodyMs}, {kTonePitchEnv, clap.pitchSweep},
         {kTonePitchDecay, clap.pitchMs}, {kToneHPF, clap.toneHpf}, {kToneLPF, clap.toneLpf},
-        {kToneLevel, clap.toneLevel}, {kImpactPunch, clap.impact},
+        {kToneLevel, clap.toneLevel}, {kImpactPunch, clap.impact}, {kPalmFormant, 0.0f},
         {kNoiseType, static_cast<float>(clap.noise)}, {kNoiseAttack, clap.noiseAttackMs},
         {kNoiseHold, clap.noiseHoldMs}, {kNoiseDecay, clap.noiseMs}, {kNoiseCurve, clap.noiseCurve},
         {kNoiseHPF, clap.lowCutHz}, {kNoiseLPF, clap.highCutHz}, {kNoiseResonance, clap.noiseTone},

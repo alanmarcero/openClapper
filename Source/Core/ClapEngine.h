@@ -142,6 +142,7 @@ private:
     bool hasTransportPosition_ = false;
     bool pendingTrigger_ = false;
     std::array<Voice, kMaxVoices> voices_{};
+    uint32_t activeVoicesMask_ = 0;
     // A choked or stolen clap plays on here and fades out over 3 ms, as in the other drum plugins.
     Voice fading_{};
     int fadeLeft_ = 0;
@@ -160,6 +161,7 @@ private:
     std::vector<float> reverseBufferR_;
     std::vector<float> echoBufferL_;
     std::vector<float> echoBufferR_;
+    size_t echoMask_ = 0;
     size_t echoWriteIndex_ = 0;
     std::array<std::array<StereoFrame, 4>, kLatencySamples> componentDelay_{};
     size_t componentDelayPos_ = 0;

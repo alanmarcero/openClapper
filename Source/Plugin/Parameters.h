@@ -16,6 +16,8 @@ inline constexpr const char* kPreDecay = "pre_decay";
 inline constexpr const char* kPreJitter = "pre_jitter";
 inline constexpr const char* kFlamSpread = "flam_spread";
 inline constexpr const char* kPreLevel = "pre_level";
+inline constexpr const char* kPreShift = "pre_shift";
+inline constexpr const char* kCrowdDensity = "crowd_density";
 
 // Resonant Body / Tone
 inline constexpr const char* kToneQ = "tone_q";
@@ -26,6 +28,7 @@ inline constexpr const char* kToneHPF = "tone_hpf";
 inline constexpr const char* kToneLPF = "tone_lpf";
 inline constexpr const char* kToneLevel = "tone_level";
 inline constexpr const char* kImpactPunch = "impact_punch";
+inline constexpr const char* kPalmFormant = "palm_formant";
 
 // Noise & Sizzle
 inline constexpr const char* kNoiseType = "noise_type";
@@ -131,7 +134,90 @@ int eqHzToNearestMidi(float hz, int minMidi, int maxMidi) noexcept;
 juce::String formatEqNote(float hz, int minMidi, int maxMidi);
 float parseEqNoteOrHz(const juce::String& text, int minMidi, int maxMidi);
 
+struct ParamRefs {
+    const std::atomic<float>* preBursts = nullptr;
+    const std::atomic<float>* preSpread = nullptr;
+    const std::atomic<float>* preDecay = nullptr;
+    const std::atomic<float>* preJitter = nullptr;
+    const std::atomic<float>* flamSpread = nullptr;
+    const std::atomic<float>* preLevel = nullptr;
+    const std::atomic<float>* preShift = nullptr;
+    const std::atomic<float>* crowdDensity = nullptr;
+    const std::atomic<float>* toneQ = nullptr;
+    const std::atomic<float>* toneDecay = nullptr;
+    const std::atomic<float>* tonePitchEnv = nullptr;
+    const std::atomic<float>* tonePitchDecay = nullptr;
+    const std::atomic<float>* toneHPF = nullptr;
+    const std::atomic<float>* toneLPF = nullptr;
+    const std::atomic<float>* toneLevel = nullptr;
+    const std::atomic<float>* impactPunch = nullptr;
+    const std::atomic<float>* palmFormant = nullptr;
+    const std::atomic<float>* noiseType = nullptr;
+    const std::atomic<float>* noiseAttack = nullptr;
+    const std::atomic<float>* noiseHold = nullptr;
+    const std::atomic<float>* noiseDecay = nullptr;
+    const std::atomic<float>* noiseCurve = nullptr;
+    const std::atomic<float>* noiseHPF = nullptr;
+    const std::atomic<float>* noiseLPF = nullptr;
+    const std::atomic<float>* noiseResonance = nullptr;
+    const std::atomic<float>* noiseStereoWidth = nullptr;
+    const std::atomic<float>* noiseLevel = nullptr;
+    const std::atomic<float>* clickType = nullptr;
+    const std::atomic<float>* clickLevel = nullptr;
+    const std::atomic<float>* clickFreq = nullptr;
+    const std::atomic<float>* clickDecay = nullptr;
+    const std::atomic<float>* distType = nullptr;
+    const std::atomic<float>* distDrive = nullptr;
+    const std::atomic<float>* distTone = nullptr;
+    const std::atomic<float>* distMix = nullptr;
+    const std::atomic<float>* compThresh = nullptr;
+    const std::atomic<float>* compRatio = nullptr;
+    const std::atomic<float>* compAttack = nullptr;
+    const std::atomic<float>* compRelease = nullptr;
+    const std::atomic<float>* compMakeup = nullptr;
+    const std::atomic<float>* compMix = nullptr;
+    const std::atomic<float>* limiterCeiling = nullptr;
+    const std::atomic<float>* limiterRelease = nullptr;
+    const std::atomic<float>* limiterEnabled = nullptr;
+    const std::atomic<float>* echoMix = nullptr;
+    const std::atomic<float>* keyTracking = nullptr;
+    const std::atomic<float>* reverbSize = nullptr;
+    const std::atomic<float>* reverbDecay = nullptr;
+    const std::atomic<float>* reverbDamp = nullptr;
+    const std::atomic<float>* reverbGate = nullptr;
+    const std::atomic<float>* reverbMix = nullptr;
+    const std::atomic<float>* reverseMode = nullptr;
+    const std::atomic<float>* reverseMix = nullptr;
+    const std::atomic<float>* eqLowFreq = nullptr;
+    const std::atomic<float>* eqLowDb = nullptr;
+    const std::atomic<float>* eqMidFreq = nullptr;
+    const std::atomic<float>* eqMidDb = nullptr;
+    const std::atomic<float>* eqHighFreq = nullptr;
+    const std::atomic<float>* eqHighDb = nullptr;
+    const std::atomic<float>* stereoWidth = nullptr;
+    const std::atomic<float>* outputGain = nullptr;
+    std::array<const std::atomic<float>*, 4> layerMute{};
+    std::array<const std::atomic<float>*, 4> layerSolo{};
+    std::array<const std::atomic<float>*, 3> layerVelocity{};
+    const std::atomic<float>* keyLow = nullptr;
+    const std::atomic<float>* keyHigh = nullptr;
+    const std::atomic<float>* velocityLow = nullptr;
+    const std::atomic<float>* velocityHigh = nullptr;
+    const std::atomic<float>* chokeGroup = nullptr;
+    const std::atomic<float>* rollDivision = nullptr;
+    const std::atomic<float>* rollHits = nullptr;
+    const std::atomic<float>* ampEnabled = nullptr;
+    const std::atomic<float>* ampAttack = nullptr;
+    const std::atomic<float>* ampDecay = nullptr;
+    const std::atomic<float>* ampSustain = nullptr;
+    const std::atomic<float>* ampRelease = nullptr;
+
+    explicit ParamRefs(const juce::AudioProcessorValueTreeState& apvts) noexcept;
+};
+
 juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
+openclapper::core::EngineSettings readSettings(const ParamRefs& refs,
+                                     const MidiCcMapping* midiCc = nullptr) noexcept;
 openclapper::core::EngineSettings readSettings(const juce::AudioProcessorValueTreeState& apvts,
                                      const MidiCcMapping* midiCc = nullptr);
 

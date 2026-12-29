@@ -148,8 +148,8 @@ TEST_CASE("ClapSynth renders across all NoiseTypes and ClickTypes without errors
     ClapSynth synth;
     synth.prepare(48000.0);
 
-    const NoiseType noises[] = { NoiseType::White, NoiseType::Pink, NoiseType::Velvet, NoiseType::LoFi };
-    const ClickType clicks[] = { ClickType::Needle, ClickType::Crack, ClickType::Thump };
+    const NoiseType noises[] = { NoiseType::White, NoiseType::Pink, NoiseType::Velvet, NoiseType::LoFi, NoiseType::Granular };
+    const ClickType clicks[] = { ClickType::Needle, ClickType::Crack, ClickType::Thump, ClickType::Snap };
 
     for (auto noise : noises) {
         for (auto click : clicks) {
@@ -1017,4 +1017,305 @@ TEST_CASE("ClapSynth noise resonance adds a pitched tone to the noise layer", "[
 
     REQUIRE(resonantRatio > dryRatio * 4.0);
     REQUIRE(shiftedRatio > dryRatio * 4.0);
+}
+
+TEST_CASE("NoiseType::Granular delivers high-crest decorrelated room rattle normalized across sample rates", "[core][synth][granular]") {
+    const auto measureNoise = [](NoiseType type, double rate) {
+        ClapSynth synth;
+        synth.prepare(rate);
+        ClapSynthSettings settings;
+        settings.noiseType = type;
+        settings.preClapCount = 0;
+        settings.layers[1].solo = true;
+        settings.ampEnabled = true;
+        settings.ampAttackMs = 0.0f;
+        settings.ampSustain = 1.0f;
+        settings.impactPunch = 0.0f;
+        settings.noiseHPF = 350.0f;
+        settings.noiseLPF = 9500.0f;
+        settings.noiseLevel = 1.0f;
+        synth.trigger(settings, kBaseNote, 1.0f);
+
+        const int warmup = static_cast<int>(rate * 0.02);
+        std::ranges::for_each(std::views::iota(0, warmup), [&](int) {
+            [[maybe_unused]] const auto f = synth.processSample(settings);
+        });
+
+        const int count = static_cast<int>(rate * 0.45);
+        float peakL = 0.0f;
+        double sumLL = 0.0;
+        double sumRR = 0.0;
+        double sumLR = 0.0;
+        std::ranges::for_each(std::views::iota(0, count), [&](int) {
+            const auto frame = synth.processSample(settings);
+            peakL = std::max(peakL, std::abs(frame.left));
+            sumLL += static_cast<double>(frame.left) * frame.left;
+            sumRR += static_cast<double>(frame.right) * frame.right;
+            sumLR += static_cast<double>(frame.left) * frame.right;
+        });
+        const double rmsL = std::sqrt(sumLL / static_cast<double>(count));
+        const double crest = static_cast<double>(peakL) / std::max(1.0e-12, rmsL);
+        const double corr = std::abs(sumLR) / std::max(1.0e-12, std::sqrt(sumLL * sumRR));
+        return std::tuple{ rmsL * rmsL, crest, corr };
+    };
+
+    const auto [whitePow48, whiteCrest48, whiteCorr48] = measureNoise(NoiseType::White, 48000.0);
+    (void)whitePow48;
+    (void)whiteCorr48;
+    const auto [granPow44, granCrest44, granCorr44] = measureNoise(NoiseType::Granular, 44100.0);
+    const auto [granPow48, granCrest48, granCorr48] = measureNoise(NoiseType::Granular, 48000.0);
+    const auto [granPow96, granCrest96, granCorr96] = measureNoise(NoiseType::Granular, 96000.0);
+    (void)granCrest44;
+    (void)granCrest96;
+
+    REQUIRE(granPow48 > 1.0e-5);
+    REQUIRE(granCrest48 > whiteCrest48 * 1.25);
+    REQUIRE(granCorr44 < 0.20);
+    REQUIRE(granCorr48 < 0.20);
+    REQUIRE(granCorr96 < 0.20);
+    CHECK(std::abs(10.0 * std::log10(granPow44 / granPow48)) < 1.2);
+    CHECK(std::abs(10.0 * std::log10(granPow96 / granPow48)) < 1.2);
+}
+
+TEST_CASE("ClickType::Snap synthesizes a 1.85-3.4 kHz high-Q cavity pop with a 0.65 ms skin snap across sample rates", "[core][synth][transient][snap]") {
+    const auto renderSnap = [](double rate, float clickFreqHz) {
+        ClapSynth synth;
+        synth.prepare(rate);
+        ClapSynthSettings settings;
+        settings.preClapCount = 0;
+        settings.layers[2].solo = true;
+        settings.clickType = ClickType::Snap;
+        settings.clickFreqHz = clickFreqHz;
+        settings.clickDecayMs = 1.6f;
+        settings.clickLevel = 1.0f;
+        std::vector<float> left, right;
+        synth.renderBlock(left, right, settings, 1.0f, kBaseNote);
+        return left;
+    };
+
+    const auto bandPower = [](const std::vector<float>& buf, double rate, double lowHz, double highHz, size_t startSample) {
+        const size_t n = std::min<size_t>(buf.size(), startSample + static_cast<size_t>(rate * 0.012));
+        if (n <= startSample) return 0.0;
+        double sum = 0.0;
+        int bins = 0;
+        std::ranges::for_each(std::views::iota(0, 24), [&](int step) {
+            const double freq = lowHz + (highHz - lowHz) * (static_cast<double>(step) + 0.5) / 24.0;
+            double re = 0.0;
+            double im = 0.0;
+            std::ranges::for_each(std::views::iota(startSample, n), [&](size_t i) {
+                const double angle = 2.0 * std::numbers::pi * freq * static_cast<double>(i) / rate;
+                re += static_cast<double>(buf[i]) * std::cos(angle);
+                im -= static_cast<double>(buf[i]) * std::sin(angle);
+            });
+            sum += re * re + im * im;
+            ++bins;
+        });
+        return sum / std::max(1, bins);
+    };
+
+    const auto snapLow = renderSnap(48000.0, 1100.0f);
+    const auto snapMid = renderSnap(48000.0, 4500.0f);
+    const auto snapHigh = renderSnap(48000.0, 11500.0f);
+
+    // After the 0.65 ms skin snap (~32 samples at 48 kHz), the high-Q cavity pop dominates 1.85-3.4 kHz.
+    const double cavityPower = bandPower(snapMid, 48000.0, 1850.0, 3400.0, 36);
+    const double subCavityPower = bandPower(snapMid, 48000.0, 400.0, 1200.0, 36);
+    const double airPower = bandPower(snapMid, 48000.0, 6500.0, 11000.0, 36);
+    REQUIRE(cavityPower > subCavityPower * 4.0);
+    REQUIRE(cavityPower > airPower * 4.0);
+
+    // Crisp 0.65 ms skin snap concentrates upper-band contact energy in the first 0.75 ms vs after 1.5 ms.
+    const double earlySkinHf = bandPower(snapMid, 48000.0, 4800.0, 8000.0, 0);
+    const double lateSkinHf = bandPower(snapMid, 48000.0, 4800.0, 8000.0, 72);
+    REQUIRE(earlySkinHf > lateSkinHf * 6.0);
+
+    // Click Freq tunes the cavity centroid inside 1.85-3.4 kHz.
+    const double lowUpperRatio = bandPower(snapLow, 48000.0, 2650.0, 3400.0, 36)
+        / std::max(1.0e-12, bandPower(snapLow, 48000.0, 1850.0, 2400.0, 36));
+    const double highUpperRatio = bandPower(snapHigh, 48000.0, 2650.0, 3400.0, 36)
+        / std::max(1.0e-12, bandPower(snapHigh, 48000.0, 1850.0, 2400.0, 36));
+    REQUIRE(highUpperRatio > lowUpperRatio * 3.0);
+
+    // Onset peak and rate-normalized energy hold across 48 kHz, 96 kHz, and 192 kHz.
+    const auto peakAndEnergy = [](const std::vector<float>& buf, double rate) {
+        float peak = 0.0f;
+        double energy = 0.0;
+        std::ranges::for_each(buf, [&](float s) {
+            peak = std::max(peak, std::abs(s));
+            energy += static_cast<double>(s) * s;
+        });
+        return std::pair{ 20.0 * std::log10(std::max(1.0e-12f, peak)), 10.0 * std::log10(std::max(1.0e-20, energy / rate)) };
+    };
+    const auto [refPeak, refEnergy] = peakAndEnergy(snapMid, 48000.0);
+    const auto [peak96, energy96] = peakAndEnergy(renderSnap(96000.0, 4500.0f), 96000.0);
+    const auto [peak192, energy192] = peakAndEnergy(renderSnap(192000.0, 4500.0f), 192000.0);
+    CHECK(std::abs(peak96 - refPeak) < 1.0);
+    CHECK(std::abs(energy96 - refEnergy) < 0.6);
+    CHECK(std::abs(peak192 - refPeak) < 1.0);
+    CHECK(std::abs(energy192 - refEnergy) < 0.6);
+}
+
+TEST_CASE("preShiftMs shifts main impact, builds crescendo bursts, and ramps filtered pre-scoop air into Pre-clap", "[core][synth][preshift]") {
+    REQUIRE(ClapSynth::kMaxHands == 16);
+
+    ClapSynth synth;
+    synth.prepare(48000.0);
+    ClapSynthSettings shifted;
+    shifted.preShiftMs = 40.0f;
+    shifted.preClapCount = 5;
+    shifted.crowdDensity = 0.6f;
+    shifted.preClapLevel = 0.9f;
+    shifted.preClapDecayMs = 6.0f;
+    synth.trigger(shifted, kBaseNote, 1.0f);
+
+    int mainHitSample = -1;
+    double bodyBeforeMain = 0.0;
+    double bodyAfterMain = 0.0;
+    double preEarly = 0.0;
+    double preLateLead = 0.0;
+    std::ranges::for_each(std::views::iota(0, 3200), [&](int i) {
+        bool mainStarted = false;
+        std::array<StereoFrame, 4> comp{};
+        [[maybe_unused]] const auto mix = synth.processSample(shifted, &mainStarted, &comp);
+        if (mainStarted) mainHitSample = i;
+        const double bodyE = static_cast<double>(comp[0].left) * comp[0].left + static_cast<double>(comp[1].left) * comp[1].left
+            + static_cast<double>(comp[2].left) * comp[2].left;
+        const double preE = static_cast<double>(comp[3].left) * comp[3].left + static_cast<double>(comp[3].right) * comp[3].right;
+        if (i < 1920) bodyBeforeMain += bodyE;
+        if (i >= 1920 && i < 2600) bodyAfterMain += bodyE;
+        if (i < 640) preEarly += preE;
+        if (i >= 1280 && i < 1920) preLateLead += preE;
+    });
+
+    REQUIRE(mainHitSample == 1920);
+    REQUIRE(bodyBeforeMain == 0.0);
+    REQUIRE(bodyAfterMain > 0.01);
+    REQUIRE(preLateLead > preEarly * 1.8);
+
+    // Even with zero discrete bursts, preShiftMs adds the aspirated pre-scoop air ramp into Pre-clap peaking at mainStartSamples_.
+    ClapSynth scoopSynth;
+    scoopSynth.prepare(48000.0);
+    ClapSynthSettings scoopOnly;
+    scoopOnly.preClapCount = 0;
+    scoopOnly.preShiftMs = 45.0f;
+    scoopOnly.preClapLevel = 1.0f;
+    scoopOnly.layers[3].solo = true;
+    scoopSynth.trigger(scoopOnly, kBaseNote, 1.0f);
+
+    double scoopFirstThird = 0.0;
+    double scoopFinalThird = 0.0;
+    std::ranges::for_each(std::views::iota(0, 2160), [&](int i) {
+        const auto frame = scoopSynth.processSample(scoopOnly);
+        const double e = static_cast<double>(frame.left) * frame.left + static_cast<double>(frame.right) * frame.right;
+        if (i < 720) scoopFirstThird += e;
+        if (i >= 1440) scoopFinalThird += e;
+    });
+    REQUIRE(scoopFinalThird > 1.0e-5);
+    REQUIRE(scoopFinalThird > scoopFirstThird * 6.0);
+}
+
+TEST_CASE("crowdDensity scales staggered ensemble hands up to 16 with wide Haas stereo and varied formants", "[core][synth][crowd]") {
+    ClapSynthSettings base;
+    base.preClapCount = 5;
+    base.crowdDensity = 0.0f;
+    REQUIRE(totalHandCount(base) == 5);
+    base.crowdDensity = 1.0f;
+    REQUIRE(totalHandCount(base) == ClapSynth::kMaxHands);
+
+    const auto renderCrowd = [](float crowd) {
+        ClapSynth synth;
+        synth.prepare(48000.0);
+        ClapSynthSettings s;
+        s.preClapCount = 2;
+        s.preClapSpreadMs = 2.0f;
+        s.preClapDecayMs = 4.0f;
+        s.preClapFlamSpread = 0.0f;
+        s.preClapLevel = 0.9f;
+        s.crowdDensity = crowd;
+        s.layers[3].solo = true;
+        std::vector<float> left, right;
+        synth.renderBlock(left, right, s, 1.0f, kBaseNote);
+        return std::pair{ left, right };
+    };
+
+    const auto [tightL, tightR] = renderCrowd(0.0f);
+    const auto [crowdL, crowdR] = renderCrowd(1.0f);
+
+    double tightSide = 0.0;
+    std::ranges::for_each(std::views::iota(size_t{ 0 }, tightL.size()), [&](size_t i) {
+        const double side = 0.5 * (static_cast<double>(tightL[i]) - tightR[i]);
+        tightSide += side * side;
+    });
+
+    double crowdMid = 0.0;
+    double crowdSide = 0.0;
+    double crowdRattleWindow = 0.0;
+    double tightRattleWindow = 0.0;
+    std::ranges::for_each(std::views::iota(size_t{ 0 }, crowdL.size()), [&](size_t i) {
+        const double mid = 0.5 * (static_cast<double>(crowdL[i]) + crowdR[i]);
+        const double side = 0.5 * (static_cast<double>(crowdL[i]) - crowdR[i]);
+        crowdMid += mid * mid;
+        crowdSide += side * side;
+        if (i >= 520 && i < 1680) crowdRattleWindow += static_cast<double>(crowdL[i]) * crowdL[i] + static_cast<double>(crowdR[i]) * crowdR[i];
+        if (i >= 520 && i < 1680 && i < tightL.size()) {
+            tightRattleWindow += static_cast<double>(tightL[i]) * tightL[i] + static_cast<double>(tightR[i]) * tightR[i];
+        }
+    });
+
+    REQUIRE(tightSide < 1.0e-10);
+    REQUIRE(crowdMid > 1.0e-4);
+    REQUIRE(crowdSide > crowdMid * 0.12);
+    REQUIRE(crowdRattleWindow > tightRattleWindow * 8.0 + 1.0e-5);
+}
+
+TEST_CASE("palmFormant shifts dual-cavity body resonances between cupped and flat palm voicings while 0 leaves legacy output intact", "[core][synth][formant]") {
+    const auto renderBody = [](float formant) {
+        ClapSynth synth;
+        synth.prepare(48000.0);
+        ClapSynthSettings settings;
+        settings.preClapCount = 0;
+        settings.layers[0].solo = true;
+        settings.toneLevel = 0.9f;
+        settings.toneQ = 2.4f;
+        settings.toneDecayMs = 180.0f;
+        settings.toneHPF = 120.0f;
+        settings.toneLPF = 18000.0f;
+        settings.impactPunch = 0.0f;
+        settings.palmFormant = formant;
+        std::vector<float> left, right;
+        synth.renderBlock(left, right, settings, 1.0f, kBaseNote);
+        return left;
+    };
+
+    const auto cupped = renderBody(-1.0f);
+    const auto neutralA = renderBody(0.0f);
+    const auto neutralB = renderBody(0.0f);
+    const auto flat = renderBody(1.0f);
+    REQUIRE(neutralA == neutralB);
+    REQUIRE(cupped != neutralA);
+    REQUIRE(flat != neutralA);
+
+    const auto bandEnergy = [](const std::vector<float>& sig, double lowHz, double highHz) {
+        const size_t n = std::min<size_t>(sig.size(), 4096);
+        double total = 0.0;
+        std::ranges::for_each(std::views::iota(0, 16), [&](int step) {
+            const double freq = lowHz + (highHz - lowHz) * (static_cast<double>(step) + 0.5) / 16.0;
+            double re = 0.0;
+            double im = 0.0;
+            std::ranges::for_each(std::views::iota(size_t{ 0 }, n), [&](size_t i) {
+                const double angle = 2.0 * std::numbers::pi * freq * static_cast<double>(i) / 48000.0;
+                re += static_cast<double>(sig[i]) * std::cos(angle);
+                im -= static_cast<double>(sig[i]) * std::sin(angle);
+            });
+            total += re * re + im * im;
+        });
+        return total;
+    };
+
+    const double cuppedRatio = bandEnergy(cupped, 1750.0, 2300.0) / std::max(1.0e-12, bandEnergy(cupped, 850.0, 1250.0));
+    const double neutralRatio = bandEnergy(neutralA, 1750.0, 2300.0) / std::max(1.0e-12, bandEnergy(neutralA, 850.0, 1250.0));
+    const double flatRatio = bandEnergy(flat, 1750.0, 2300.0) / std::max(1.0e-12, bandEnergy(flat, 850.0, 1250.0));
+
+    REQUIRE(cuppedRatio < neutralRatio * 0.65);
+    REQUIRE(flatRatio > neutralRatio * 1.5);
 }

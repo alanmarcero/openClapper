@@ -1,8 +1,15 @@
 #include "ClapSynth.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <numbers>
 #include <ranges>
+
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <cstring>
+#include <emmintrin.h>
+#define OPENCLAPPER_SSE2 1
+#endif
 
 namespace openclapper::core {
 
@@ -10,6 +17,25 @@ namespace {
 
 [[nodiscard]] constexpr float pi() noexcept {
     return std::numbers::pi_v<float>;
+}
+
+// Fast exp(-x) for non-negative envelope arguments (< 3.5e-5 relative error).
+[[nodiscard]] inline float fastExpNeg(float x) noexcept {
+    if (x <= 0.0f) return 1.0f;
+    if (x >= 87.0f) return 0.0f;
+    const float t = x * 1.44269504f;
+    const int k = static_cast<int>(t);
+    const float f = t - static_cast<float>(k);
+    const float p = 1.0f + f * (-0.6931417f + f * (0.2401536f + f * (-0.0558263f + f * 0.0089893f)));
+    const uint32_t scaleBits = static_cast<uint32_t>(127 - k) << 23;
+    return std::bit_cast<float>(scaleBits) * p;
+}
+
+[[nodiscard]] inline size_t nextPowerOfTwo(size_t value) noexcept {
+    size_t p = 64;
+    while (p < value)
+        p <<= 1;
+    return p;
 }
 
 [[nodiscard]] float computeNoiseTailEnvelope(float mainAge,
@@ -42,10 +68,10 @@ namespace {
     const float progress = decayT / decaySamples;
     float window = 1.0f;
     if (progress > 0.82f) {
-        const float fade = (progress - 0.82f) / 0.18f;
+        const float fade = (progress - 0.82f) * (1.0f / 0.18f);
         window = 0.5f * (1.0f + std::cos(pi() * fade));
     }
-    return std::exp(-decayT / tau) * window;
+    return fastExpNeg(decayT / tau) * window;
 }
 
 // Fast xorshift32 PRNG
@@ -120,20 +146,67 @@ void computeBandpassCoeffs(float freqHz, float q, double sampleRate, float& b0, 
     return out;
 }
 
+#if defined(OPENCLAPPER_SSE2)
+[[nodiscard]] inline __m128 load2f(const std::array<float, 2>& pair) noexcept {
+    double packed = 0.0;
+    std::memcpy(&packed, pair.data(), sizeof(double));
+    return _mm_castpd_ps(_mm_set_sd(packed));
+}
+
+inline void store2f(std::array<float, 2>& pair, __m128 v) noexcept {
+    const double packed = _mm_cvtsd_f64(_mm_castps_pd(v));
+    std::memcpy(pair.data(), &packed, sizeof(double));
+}
+
+// 2-lane [L, R] Direct Form II Transposed biquad step sharing coefficients across stereo channels.
+[[nodiscard]] inline __m128 stepBiquad2(
+    __m128 x, std::array<float, 2>& s1Pair, std::array<float, 2>& s2Pair,
+    float b0, float b1, float b2, float a1, float a2) noexcept {
+    const __m128 s1 = load2f(s1Pair);
+    const __m128 s2 = load2f(s2Pair);
+    const __m128 y = _mm_add_ps(_mm_mul_ps(_mm_set1_ps(b0), x), s1);
+    const __m128 nextS1 = _mm_sub_ps(_mm_add_ps(_mm_mul_ps(_mm_set1_ps(b1), x), s2), _mm_mul_ps(_mm_set1_ps(a1), y));
+    const __m128 nextS2 = _mm_sub_ps(_mm_mul_ps(_mm_set1_ps(b2), x), _mm_mul_ps(_mm_set1_ps(a2), y));
+    store2f(s1Pair, nextS1);
+    store2f(s2Pair, nextS2);
+    return y;
+}
+#endif
+
 } // namespace
 
 StereoFrame ImpactSaturator::process(float inL, float inR, float amount, float driveScale, double sampleRate) noexcept {
     const float clampedAmount = std::clamp(amount, 0.0f, 1.0f);
+    if (sampleRate != cachedRate) {
+        cachedRate = sampleRate;
+        coeff2ms = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.002f * static_cast<float>(sampleRate)));
+    }
+
+    // Once transient punch has decayed below 1e-5, compression gain is 1.0 and drive is linear (0.03);
+    // keep stepping the 2x polyphase halfband so group delay stays continuous without ADAA divisions.
+    if (clampedAmount < 1.0e-5f) {
+        envDb += coeff2ms * (-100.0f - envDb);
+        const auto [upL0, upL1] = leftChan.halfband.upsample(static_cast<double>(inL));
+        const auto [upR0, upR1] = rightChan.halfband.upsample(static_cast<double>(inR));
+        leftChan.prevU = upL1 * 0.03;
+        leftChan.prevF1 = 0.5 * leftChan.prevU * leftChan.prevU;
+        rightChan.prevU = upR1 * 0.03;
+        rightChan.prevF1 = 0.5 * rightChan.prevU * rightChan.prevU;
+        return {
+            static_cast<float>(leftChan.halfband.downsample(upL0, upL1)),
+            static_cast<float>(rightChan.halfband.downsample(upR0, upR1))
+        };
+    }
+
     const float peak = std::max({ std::abs(inL), std::abs(inR), 1.0e-5f });
     const float detDb = 20.0f * std::log10(peak);
-    const float coeff2ms = 1.0f - std::exp(-1.0f / std::max(1.0f, 0.002f * static_cast<float>(sampleRate)));
     envDb += coeff2ms * (detDb - envDb);
 
     const float overDb = std::max(0.0f, envDb - (-11.5f));
     const float compDb = (5.8f - overDb * 0.50f) * clampedAmount;
     const float compGain = std::exp2(compDb * (1.0f / 6.0205999f));
     const double drive = 0.03 + static_cast<double>(driveScale * clampedAmount);
-    const double invTanhDrive = 1.0 / std::tanh(drive);
+    const double invTanhDrive = 1.0 / detail::fastTanhD(drive);
 
     const auto shapeChannel = [&](double x, ChannelOversampler& ch) {
         const auto [up0, up1] = ch.halfband.upsample(x);
@@ -152,13 +225,17 @@ void CoupledPalmResonator::configure(float freqHz, float q, double sampleRate) n
     const float sr = static_cast<float>(sampleRate);
     const float nyquistGuard = sr * 0.48f;
     // Scale the pole limits and the coupling from 48 kHz, so that the modes act the same at all rates.
-    const float rateRatio = static_cast<float>(48000.0 / sampleRate);
+    if (sampleRate != cachedRate) {
+        cachedRate = sampleRate;
+        rateRatio = static_cast<float>(48000.0 / sampleRate);
+        rMin = rateRatio == 1.0f ? 0.35f : std::pow(0.35f, rateRatio);
+        rMax = rateRatio == 1.0f ? 0.996f : std::pow(0.996f, rateRatio);
+    }
     const auto setupMode = [&](float modeHz, float modeQ, float& twoRCos, float& rSq, float& norm) {
         const float clampedHz = std::clamp(modeHz, 20.0f, nyquistGuard);
         const float w = 2.0f * pi() * clampedHz / sr;
         const float cosW = std::cos(w);
-        const float r = std::clamp(std::exp(-pi() * clampedHz / (std::max(0.4f, modeQ) * sr)),
-                                   std::pow(0.35f, rateRatio), std::pow(0.996f, rateRatio));
+        const float r = std::clamp(fastExpNeg(pi() * clampedHz / (std::max(0.4f, modeQ) * sr)), rMin, rMax);
         const float r2 = r * r;
         const float denom = std::max(1.0e-6f, (1.0f + r2) * (1.0f + r2) - 4.0f * r2 * cosW * cosW);
         twoRCos = 2.0f * r * cosW;
@@ -178,21 +255,30 @@ void CoupledPalmResonator::configure(float freqHz, float q, double sampleRate) n
 // ============================================================================
 
 void GatedStereoReverb::prepare(double sampleRate) {
-    const size_t apMargin = static_cast<size_t>(std::max(8.0, sampleRate * 0.001));
-    diffL1_.prepare(std::max<size_t>(8, static_cast<size_t>(sampleRate * 0.0031)), 0.62f, apMargin);
-    diffL2_.prepare(std::max<size_t>(8, static_cast<size_t>(sampleRate * 0.0079)), 0.58f, apMargin);
-    diffL3_.prepare(std::max<size_t>(8, static_cast<size_t>(sampleRate * 0.0113)), 0.54f, apMargin);
-    diffR1_.prepare(std::max<size_t>(8, static_cast<size_t>(sampleRate * 0.0023)), 0.62f, apMargin);
-    diffR2_.prepare(std::max<size_t>(8, static_cast<size_t>(sampleRate * 0.0058)), 0.58f, apMargin);
-    diffR3_.prepare(std::max<size_t>(8, static_cast<size_t>(sampleRate * 0.0097)), 0.54f, apMargin);
+    const double safeRate = std::max(1000.0, sampleRate);
+    const size_t apMargin = static_cast<size_t>(std::max(8.0, safeRate * 0.001));
+    diffL1_.prepare(std::max<size_t>(8, static_cast<size_t>(safeRate * 0.0031)), 0.62f, apMargin);
+    diffL2_.prepare(std::max<size_t>(8, static_cast<size_t>(safeRate * 0.0079)), 0.58f, apMargin);
+    diffL3_.prepare(std::max<size_t>(8, static_cast<size_t>(safeRate * 0.0113)), 0.54f, apMargin);
+    diffR1_.prepare(std::max<size_t>(8, static_cast<size_t>(safeRate * 0.0023)), 0.62f, apMargin);
+    diffR2_.prepare(std::max<size_t>(8, static_cast<size_t>(safeRate * 0.0058)), 0.58f, apMargin);
+    diffR3_.prepare(std::max<size_t>(8, static_cast<size_t>(safeRate * 0.0097)), 0.54f, apMargin);
 
-    const int margin = 8;
-    delayL1_.assign(std::max(16, static_cast<int>(sampleRate * 0.0297)) + margin, 0.0f);
-    delayL2_.assign(std::max(16, static_cast<int>(sampleRate * 0.0371)) + margin, 0.0f);
-    delayL3_.assign(std::max(16, static_cast<int>(sampleRate * 0.0439)) + margin, 0.0f);
-    delayR1_.assign(std::max(16, static_cast<int>(sampleRate * 0.0313)) + margin, 0.0f);
-    delayR2_.assign(std::max(16, static_cast<int>(sampleRate * 0.0419)) + margin, 0.0f);
-    delayR3_.assign(std::max(16, static_cast<int>(sampleRate * 0.0487)) + margin, 0.0f);
+    const size_t ringCap = nextPowerOfTwo(static_cast<size_t>(safeRate * 0.0487) + 16);
+    delayMask_ = ringCap - 1;
+    delayL1_.assign(ringCap, 0.0f);
+    delayL2_.assign(ringCap, 0.0f);
+    delayL3_.assign(ringCap, 0.0f);
+    delayR1_.assign(ringCap, 0.0f);
+    delayR2_.assign(ringCap, 0.0f);
+    delayR3_.assign(ringCap, 0.0f);
+
+    hpfCoeff_ = static_cast<float>(1.0 - std::exp(-2.0 * pi() * 140.0 / safeRate));
+    maxTankClearSamples_ = static_cast<int>(ringCap + diffL3_.buffer.size() + 64);
+    cachedSize_ = -1.0f;
+    cachedDecayMs_ = -1.0f;
+    cachedDamp_ = -1.0f;
+    cachedRate_ = safeRate;
     reset();
 }
 
@@ -217,6 +303,8 @@ void GatedStereoReverb::reset() noexcept {
     lfoPhaseR_ = 0.25;
     sampleCounter_ = 0;
     gateEnvelope_ = 1.0f;
+    silentTankCount_ = maxTankClearSamples_;
+    tankSilent_ = true;
 }
 
 void GatedStereoReverb::triggerGate() noexcept {
@@ -238,6 +326,15 @@ StereoFrame GatedStereoReverb::process(
 
     sampleCounter_++;
 
+    const bool silentIn = std::abs(inLeft) <= 1.0e-12f && std::abs(inRight) <= 1.0e-12f;
+    if (silentIn && tankSilent_) {
+        return { 0.0f, 0.0f };
+    }
+    if (!silentIn) {
+        tankSilent_ = false;
+        silentTankCount_ = 0;
+    }
+
     gateEnvelope_ = 1.0f;
     if (gateMs > 0.0f) {
         const float gateSamples = (gateMs * 0.001f) * static_cast<float>(sampleRate);
@@ -245,21 +342,36 @@ StereoFrame GatedStereoReverb::process(
         const float elapsed = static_cast<float>(sampleCounter_);
         if (elapsed >= gateSamples + releaseSamples) {
             gateEnvelope_ = 0.0f;
-        }
-        if (elapsed > gateSamples && elapsed < gateSamples + releaseSamples) {
+        } else if (elapsed > gateSamples) {
             const float fade = (elapsed - gateSamples) / releaseSamples;
             gateEnvelope_ = 0.5f * (1.0f + std::cos(pi() * fade));
         }
     }
 
-    // Input highpass filter (140 Hz) to keep the reverb tank clean from low rumble
-    const float hpfCoeff = static_cast<float>(1.0 - std::exp(-2.0 * pi() * 140.0 / sampleRate));
-    hpfStateL_ += hpfCoeff * (inLeft - hpfStateL_);
+    if (size != cachedSize_ || decayMs != cachedDecayMs_ || damp != cachedDamp_ || sampleRate != cachedRate_) {
+        cachedSize_ = size;
+        cachedDecayMs_ = decayMs;
+        cachedDamp_ = damp;
+        cachedRate_ = sampleRate;
+        const double safeRate = std::max(1000.0, sampleRate);
+        hpfCoeff_ = static_cast<float>(1.0 - std::exp(-2.0 * pi() * 140.0 / safeRate));
+
+        const double sizeScale = 0.55 + 0.45 * std::clamp(static_cast<double>(size), 0.0, 1.0);
+        constexpr std::array<double, 6> kBaseTimesSec{ 0.0297, 0.0371, 0.0439, 0.0313, 0.0419, 0.0487 };
+        const double t60Sec = std::max(0.01, static_cast<double>(decayMs) * 0.001);
+        dampFactor_ = std::clamp(damp, 0.0f, 0.85f);
+        for (size_t i = 0; i < 6; ++i) {
+            const double tauSec = kBaseTimesSec[i] * sizeScale;
+            delayTapSamples_[i] = tauSec * safeRate;
+            loopGi_[i] = static_cast<float>(std::clamp(std::pow(10.0, -3.0 * tauSec / t60Sec), 0.0001, 0.995));
+        }
+    }
+
+    hpfStateL_ += hpfCoeff_ * (inLeft - hpfStateL_);
     const float cleanInL = inLeft - hpfStateL_;
-    hpfStateR_ += hpfCoeff * (inRight - hpfStateR_);
+    hpfStateR_ += hpfCoeff_ * (inRight - hpfStateR_);
     const float cleanInR = inRight - hpfStateR_;
 
-    // Modulate strictly inside serial allpass diffusers with zero-sum excursion so comb pitch never wobbles
     lfoPhaseL_ += 2.0 * pi() * 0.73 / sampleRate;
     if (lfoPhaseL_ > 2.0 * pi()) lfoPhaseL_ -= 2.0 * pi();
     lfoPhaseR_ += 2.0 * pi() * 0.91 / sampleRate;
@@ -274,46 +386,50 @@ StereoFrame GatedStereoReverb::process(
     const float diffInR = diffR3_.processModulated(
         diffR2_.processModulated(diffR1_.processModulated(cleanInR, modR), -0.7 * modR), -0.3 * modR);
 
-    const double sizeScale = 0.55 + 0.45 * std::clamp(static_cast<double>(size), 0.0, 1.0);
-    constexpr std::array<double, 6> kBaseTimesSec{ 0.0297, 0.0371, 0.0439, 0.0313, 0.0419, 0.0487 };
-    const double t60Sec = std::max(0.01, static_cast<double>(decayMs) * 0.001);
-    const float dampFactor = std::clamp(damp, 0.0f, 0.85f);
-
     const std::array<float, 6> rawOuts{
-        readHermiteCircular(delayL1_, kBaseTimesSec[0] * sizeScale * sampleRate, static_cast<size_t>(writeL1_)),
-        readHermiteCircular(delayL2_, kBaseTimesSec[1] * sizeScale * sampleRate, static_cast<size_t>(writeL2_)),
-        readHermiteCircular(delayL3_, kBaseTimesSec[2] * sizeScale * sampleRate, static_cast<size_t>(writeL3_)),
-        readHermiteCircular(delayR1_, kBaseTimesSec[3] * sizeScale * sampleRate, static_cast<size_t>(writeR1_)),
-        readHermiteCircular(delayR2_, kBaseTimesSec[4] * sizeScale * sampleRate, static_cast<size_t>(writeR2_)),
-        readHermiteCircular(delayR3_, kBaseTimesSec[5] * sizeScale * sampleRate, static_cast<size_t>(writeR3_))
+        readHermiteCircularPow2(delayL1_.data(), delayMask_, delayTapSamples_[0], writeL1_),
+        readHermiteCircularPow2(delayL2_.data(), delayMask_, delayTapSamples_[1], writeL2_),
+        readHermiteCircularPow2(delayL3_.data(), delayMask_, delayTapSamples_[2], writeL3_),
+        readHermiteCircularPow2(delayR1_.data(), delayMask_, delayTapSamples_[3], writeR1_),
+        readHermiteCircularPow2(delayR2_.data(), delayMask_, delayTapSamples_[4], writeR2_),
+        readHermiteCircularPow2(delayR3_.data(), delayMask_, delayTapSamples_[5], writeR3_)
     };
 
-    // Exact per-line RT60 feedback g_i = 10^(-3 * tau_i / T60) and independent per-loop HF damping
+    const float oneMinusDamp = 1.0f - dampFactor_;
     std::array<float, 6> dampedScaled{};
     float householderSum = 0.0f;
-    std::ranges::for_each(std::views::iota(size_t{ 0 }, size_t{ 6 }), [&](size_t i) {
-        const double tauSec = kBaseTimesSec[i] * sizeScale;
-        const float gi = static_cast<float>(std::clamp(std::pow(10.0, -3.0 * tauSec / t60Sec), 0.0001, 0.995));
-        dampStates_[i] = dampStates_[i] * dampFactor + rawOuts[i] * (1.0f - dampFactor);
-        dampedScaled[i] = dampStates_[i] * gi;
+    float tankPeak = std::abs(cleanInL) + std::abs(cleanInR);
+    for (size_t i = 0; i < 6; ++i) {
+        tankPeak = std::max(tankPeak, std::abs(rawOuts[i]));
+        dampStates_[i] = dampStates_[i] * dampFactor_ + rawOuts[i] * oneMinusDamp;
+        dampedScaled[i] = dampStates_[i] * loopGi_[i];
         householderSum += dampedScaled[i];
-    });
+    }
     const float commonMix = householderSum * (1.0f / 3.0f);
 
-    // Unitary 6x6 Householder feedback matrix preserves homogeneous RT60 across all delay lengths
-    delayL1_[static_cast<size_t>(writeL1_)] = diffInL * 0.55f + (dampedScaled[0] - commonMix);
-    delayL2_[static_cast<size_t>(writeL2_)] = -diffInL * 0.42f + (dampedScaled[1] - commonMix);
-    delayL3_[static_cast<size_t>(writeL3_)] = diffInL * 0.34f + (dampedScaled[2] - commonMix);
-    delayR1_[static_cast<size_t>(writeR1_)] = diffInR * 0.55f + (dampedScaled[3] - commonMix);
-    delayR2_[static_cast<size_t>(writeR2_)] = diffInR * 0.42f + (dampedScaled[4] - commonMix);
-    delayR3_[static_cast<size_t>(writeR3_)] = -diffInR * 0.34f + (dampedScaled[5] - commonMix);
+    delayL1_[writeL1_] = diffInL * 0.55f + (dampedScaled[0] - commonMix);
+    delayL2_[writeL2_] = -diffInL * 0.42f + (dampedScaled[1] - commonMix);
+    delayL3_[writeL3_] = diffInL * 0.34f + (dampedScaled[2] - commonMix);
+    delayR1_[writeR1_] = diffInR * 0.55f + (dampedScaled[3] - commonMix);
+    delayR2_[writeR2_] = diffInR * 0.42f + (dampedScaled[4] - commonMix);
+    delayR3_[writeR3_] = -diffInR * 0.34f + (dampedScaled[5] - commonMix);
 
-    writeL1_ = (writeL1_ + 1) % static_cast<int>(delayL1_.size());
-    writeL2_ = (writeL2_ + 1) % static_cast<int>(delayL2_.size());
-    writeL3_ = (writeL3_ + 1) % static_cast<int>(delayL3_.size());
-    writeR1_ = (writeR1_ + 1) % static_cast<int>(delayR1_.size());
-    writeR2_ = (writeR2_ + 1) % static_cast<int>(delayR2_.size());
-    writeR3_ = (writeR3_ + 1) % static_cast<int>(delayR3_.size());
+    writeL1_ = (writeL1_ + 1) & delayMask_;
+    writeL2_ = (writeL2_ + 1) & delayMask_;
+    writeL3_ = (writeL3_ + 1) & delayMask_;
+    writeR1_ = (writeR1_ + 1) & delayMask_;
+    writeR2_ = (writeR2_ + 1) & delayMask_;
+    writeR3_ = (writeR3_ + 1) & delayMask_;
+
+    if (silentIn) {
+        if (tankPeak < 1.0e-8f) {
+            if (++silentTankCount_ >= maxTankClearSamples_) {
+                tankSilent_ = true;
+            }
+        } else {
+            silentTankCount_ = 0;
+        }
+    }
 
     const float wetL = 0.56f * (rawOuts[0] - rawOuts[1] + rawOuts[2]);
     const float wetR = 0.56f * (rawOuts[3] + rawOuts[4] - rawOuts[5]);
@@ -342,6 +458,11 @@ void ClapSynth::prepare(double sampleRate) {
     velvetTd_ = std::max(1.5, sampleRate / 16000.0);
     velvetGain_ = static_cast<float>(std::sqrt(0.39 * velvetTd_));
     contactRiseSteps_ = static_cast<float>(1.0 / std::max(1.0, 0.00035 * sampleRate));
+    const float srF = static_cast<float>(std::max(1000.0, sampleRate));
+    constexpr float kDetuneL = 0.99510202f; // exp2(-8.5 / 1200)
+    constexpr float kDetuneR = 1.00550298f; // exp2(9.5 / 1200)
+    impactLpCoeffL_ = 1.0f - std::exp(-2.0f * pi() * (340.0f * kDetuneL) / srF);
+    impactLpCoeffR_ = 1.0f - std::exp(-2.0f * pi() * (340.0f * kDetuneR) / srF);
     reset();
 }
 
@@ -366,7 +487,12 @@ void ClapSynth::reset() noexcept {
     palmModalR_.reset();
     toneBloomFilterL_.reset();
     toneBloomFilterR_.reset();
+    palmCuppedL_.reset();
+    palmCuppedR_.reset();
+    palmFlatL_.reset();
+    palmFlatR_.reset();
     clickPhase_ = 0.0;
+    clickSkinPhase_ = 0.0;
     clickPrevWavelet_ = 0.0f;
     impactNoiseSat_.reset();
     impactToneSat_.reset();
@@ -378,6 +504,7 @@ void ClapSynth::reset() noexcept {
     toneLPF_R_.reset();
     lastToneFrequency_ = -1.0f;
     lastToneQ_ = -1.0f;
+    lastPalmFormant_ = -99.0f;
     lastToneHPF_ = -1.0f;
     lastToneLPF_ = -1.0f;
     lastHPF_ = -1.0f;
@@ -398,8 +525,28 @@ void ClapSynth::reset() noexcept {
     pinkRight_.fill(0.0f);
     velvetL_ = { 0, 0, 0, 0x243f6a88U };
     velvetR_ = { 0, 0, 0, 0x85a308d3U };
+    granularL_ = {};
+    granularR_ = {};
+    scoopPrngL_ = 0x517cc1b7U;
+    scoopPrngR_ = 0x27220a95U;
+    scoopLpL_ = 0.0f;
+    scoopLpR_ = 0.0f;
     lofiHeld_ = {};
     lofiPhase_ = 1.0;
+    lastBurstStartSample_ = 0;
+    cachedVelResp_.fill(-1.0f);
+    cachedVelScale_.fill(1.0f);
+    preFiltersSettled_ = false;
+    noiseFiltersSettled_ = false;
+    lastBurstDecayMs_ = -1.0f;
+    lastBendSemis_ = -1000.0f;
+    lastFormantQ_ = -1.0f;
+    for (auto& p : noiseDf2S1_) p.fill(0.0f);
+    for (auto& p : noiseDf2S2_) p.fill(0.0f);
+    for (auto& p : preDf2S1_) p.fill(0.0f);
+    for (auto& p : preDf2S2_) p.fill(0.0f);
+    for (auto& p : toneDf2S1_) p.fill(0.0f);
+    for (auto& p : toneDf2S2_) p.fill(0.0f);
 }
 
 void ClapSynth::trigger(const ClapSynthSettings& settings, int midiNote, float velocity) noexcept {
@@ -420,11 +567,17 @@ void ClapSynth::trigger(const ClapSynthSettings& settings, int midiNote, float v
         prngState_ = 0x12345678U;
     }
 
-    burstCount_ = std::clamp(settings.preClapCount, 0, 5);
-    // The main strike is the note-on. Any flam is squeezed into the first 5 ms so it
-    // reads as one tight clap, not a late hit.
-    mainStartSamples_ = 0;
-    const float spreadSamples = flamSpacingMs(burstCount_, settings.preClapSpreadMs) * 0.001f * static_cast<float>(sampleRate_);
+    const float rawPreShiftMs = std::clamp(settings.preShiftMs, 0.0f, 85.0f);
+    const float clampedPreShiftMs = ampEnabled_ ? 0.0f : rawPreShiftMs;
+    const float clampedCrowd = std::clamp(settings.crowdDensity, 0.0f, 1.0f);
+    const bool legacyHands = clampedPreShiftMs <= 0.001f && clampedCrowd <= 0.001f;
+    const int baseBursts = std::clamp(settings.preClapCount, 0, 5);
+    const int fullHandCount = totalHandCount(settings);
+    burstCount_ = legacyHands ? baseBursts : fullHandCount;
+    const int shiftedMainSamples = static_cast<int>(std::lround(clampedPreShiftMs * 0.001 * sampleRate_));
+    mainStartSamples_ = clampedPreShiftMs > 0.001f ? shiftedMainSamples : 0;
+    const float sr = static_cast<float>(sampleRate_);
+    const float spreadSamples = flamSpacingMs(baseBursts, settings.preClapSpreadMs) * 0.001f * sr;
     const int maxOffsetSamples = std::max(0, static_cast<int>(std::lround(kMaxTimingOffsetMs * 0.001 * sampleRate_)));
 
     const float track = std::clamp(settings.keyTracking, 0.0f, 1.0f);
@@ -432,27 +585,91 @@ void ClapSynth::trigger(const ClapSynthSettings& settings, int midiNote, float v
     keyTrackingRatio_ = std::pow(std::max(fromRoot, 1.0e-4f), track);
     const float trackedHz = kBasePitchHz * keyTrackingRatio_;
     const float baseFormantHz = std::clamp(1350.0f + trackedHz * 0.35f, 1000.0f, 2400.0f);
-    std::ranges::for_each(std::views::iota(0, burstCount_), [&](int i) {
-        const auto idx = static_cast<size_t>(i);
-        const float jitter = std::clamp(settings.preClapJitter, 0.0f, 1.0f);
-        const float jitterTime = nextRandomFloat(prngState_) * 0.5f * jitter * spreadSamples;
-        const int start = static_cast<int>(std::lround(static_cast<float>(i) * spreadSamples + jitterTime));
-        burstStartSamples_[idx] = std::clamp(start, 0, maxOffsetSamples);
-        const float jitterAmp = 1.0f + nextRandomFloat(prngState_) * 0.2f * jitter;
-        const float progression = burstCount_ > 1 ? static_cast<float>(i) / static_cast<float>(burstCount_ - 1) : 1.0f;
-        const float pressure = 0.63f + 0.37f * progression;
-        burstAmplitudes_[idx] = std::clamp(settings.preClapLevel * pressure * jitterAmp, 0.0f, 1.0f);
-        const float dir = (i % 2 == 0) ? -1.0f : 1.0f;
-        const float spreadFrac = static_cast<float>(i + 1) / static_cast<float>(std::max(1, burstCount_));
-        burstPans_[idx] = std::clamp(dir * settings.preClapFlamSpread * spreadFrac, -1.0f, 1.0f);
 
-        const uint32_t handSeed = (prngState_ ^ (static_cast<uint32_t>(i + 1) * 0x9e3779b9U)) * 0x85ebca6bU;
-        burstPrngStates_[idx] = handSeed != 0U ? handSeed : 0x6d2b79f5U;
-        const float formantVariation = nextRandomFloat(burstPrngStates_[idx]) * 0.08f;
-        const float handFormantHz = baseFormantHz * (1.0f + formantVariation);
-        auto& coeffs = burstFormantCoeffs_[idx];
-        computeBandpassCoeffs(handFormantHz, 0.58f, sampleRate_, coeffs.b0, coeffs.b1, coeffs.b2, coeffs.a1, coeffs.a2);
-    });
+    if (legacyHands) {
+        std::ranges::for_each(std::views::iota(0, burstCount_), [&](int i) {
+            const auto idx = static_cast<size_t>(i);
+            const float jitter = std::clamp(settings.preClapJitter, 0.0f, 1.0f);
+            const float jitterTime = nextRandomFloat(prngState_) * 0.5f * jitter * spreadSamples;
+            const int start = static_cast<int>(std::lround(static_cast<float>(i) * spreadSamples + jitterTime));
+            burstStartSamples_[idx] = std::clamp(start, 0, maxOffsetSamples);
+            const float jitterAmp = 1.0f + nextRandomFloat(prngState_) * 0.2f * jitter;
+            const float progression = burstCount_ > 1 ? static_cast<float>(i) / static_cast<float>(burstCount_ - 1) : 1.0f;
+            const float pressure = 0.63f + 0.37f * progression;
+            burstAmplitudes_[idx] = std::clamp(settings.preClapLevel * pressure * jitterAmp, 0.0f, 1.0f);
+            const float dir = (i % 2 == 0) ? -1.0f : 1.0f;
+            const float spreadFrac = static_cast<float>(i + 1) / static_cast<float>(std::max(1, burstCount_));
+            burstPans_[idx] = std::clamp(dir * settings.preClapFlamSpread * spreadFrac, -1.0f, 1.0f);
+
+            const uint32_t handSeed = (prngState_ ^ (static_cast<uint32_t>(i + 1) * 0x9e3779b9U)) * 0x85ebca6bU;
+            burstPrngStates_[idx] = handSeed != 0U ? handSeed : 0x6d2b79f5U;
+            const float formantVariation = nextRandomFloat(burstPrngStates_[idx]) * 0.08f;
+            const float handFormantHz = baseFormantHz * (1.0f + formantVariation);
+            auto& coeffs = burstFormantCoeffs_[idx];
+            computeBandpassCoeffs(handFormantHz, 0.58f, sampleRate_, coeffs.b0, coeffs.b1, coeffs.b2, coeffs.a1, coeffs.a2);
+        });
+    }
+
+    if (!legacyHands) {
+        const float windowMs = crowdSpreadWindowMs(settings);
+        const int crowdMaxSamples = std::max(maxOffsetSamples, static_cast<int>(std::lround(windowMs * 0.001 * sampleRate_)));
+        const int preShiftMaxSamples = mainStartSamples_ + maxOffsetSamples;
+        const int maxWindowSamples = clampedPreShiftMs > 0.001f ? preShiftMaxSamples : crowdMaxSamples;
+        const float spanSamples = std::min(static_cast<float>(maxWindowSamples), windowMs * 0.001f * sr);
+        const int extraCount = std::max(0, burstCount_ - baseBursts);
+        const float crowdNorm = 1.0f / std::sqrt(1.0f + 0.16f * static_cast<float>(extraCount));
+        const float keyFormantScale = std::sqrt(std::clamp(keyTrackingRatio_, 0.5f, 1.8f));
+
+        std::ranges::for_each(std::views::iota(0, burstCount_), [&](int i) {
+            const auto idx = static_cast<size_t>(i);
+            const bool isExtraHand = i >= baseBursts;
+            const float baseJitter = std::clamp(settings.preClapJitter, 0.0f, 1.0f);
+            const float crowdJitterFloor = 0.25f + 0.35f * clampedCrowd;
+            const float handJitter = (isExtraHand && crowdJitterFloor > baseJitter) ? crowdJitterFloor : baseJitter;
+            const float frac = burstCount_ > 1 ? static_cast<float>(i) / static_cast<float>(burstCount_ - 1) : 0.0f;
+            const float shapeExp = clampedPreShiftMs > 0.001f ? 0.85f : 1.28f;
+            const float curvedFrac = std::pow(frac, shapeExp);
+            const float shapedFrac = burstCount_ > 1 ? curvedFrac : 0.0f;
+            const float avgStep = spanSamples / static_cast<float>(std::max(1, burstCount_ - 1));
+            const float jitterTime = nextRandomFloat(prngState_) * 0.55f * handJitter * avgStep;
+            const int candidateStart = static_cast<int>(std::lround(shapedFrac * spanSamples + jitterTime));
+            const int rawStart = burstCount_ > 1 ? candidateStart : 0;
+            burstStartSamples_[idx] = std::clamp(rawStart, 0, maxWindowSamples);
+
+            float pressure = 0.92f;
+            if (clampedPreShiftMs > 0.001f && burstStartSamples_[idx] <= mainStartSamples_) {
+                const float leadU = std::clamp(static_cast<float>(burstStartSamples_[idx]) / std::max(1.0f, static_cast<float>(mainStartSamples_)), 0.0f, 1.0f);
+                pressure = 0.28f + 0.72f * (leadU * leadU * (3.0f - 2.0f * leadU));
+            }
+            if (clampedPreShiftMs <= 0.001f) {
+                const float relPos = spanSamples > 1.0f ? static_cast<float>(burstStartSamples_[idx]) / spanSamples : 0.0f;
+                pressure = 0.96f - 0.38f * relPos;
+            }
+            const float jitterAmp = 1.0f + nextRandomFloat(prngState_) * 0.22f * handJitter;
+            burstAmplitudes_[idx] = std::clamp(settings.preClapLevel * pressure * jitterAmp * crowdNorm, 0.0f, 1.0f);
+
+            const float dir = (i % 2 == 0) ? -1.0f : 1.0f;
+            const float panBoost = isExtraHand ? 0.92f * clampedCrowd : 0.45f * clampedCrowd;
+            const float panWidth = std::clamp(settings.preClapFlamSpread + panBoost, 0.0f, 1.0f);
+            const float golden = std::fmod(0.381966f * static_cast<float>(i + 1), 1.0f);
+            const float linearFrac = static_cast<float>(i + 1) / static_cast<float>(std::max(1, burstCount_));
+            const float spreadFrac = isExtraHand ? (0.52f + 0.48f * golden) : linearFrac;
+            burstPans_[idx] = std::clamp(dir * panWidth * spreadFrac, -1.0f, 1.0f);
+
+            const uint32_t handSeed = (prngState_ ^ (static_cast<uint32_t>(i + 1) * 0x9e3779b9U)) * 0x85ebca6bU;
+            burstPrngStates_[idx] = handSeed != 0U ? handSeed : 0x6d2b79f5U;
+            const float randFormant = nextRandomFloat(burstPrngStates_[idx]);
+            const float goldenFormant = std::fmod(0.61803399f * static_cast<float>(i) + 0.17f, 1.0f);
+            const float formantPos = std::clamp(goldenFormant + randFormant * 0.12f, 0.0f, 1.0f);
+            const float crowdFormantHz = std::clamp((920.0f + formantPos * (2380.0f - 920.0f)) * keyFormantScale, 920.0f, 2380.0f);
+            const float baseHandHz = baseFormantHz * (1.0f + randFormant * 0.08f);
+            const float handFormantHz = isExtraHand ? crowdFormantHz : baseHandHz;
+            const float extraQ = 0.78f + 0.65f * std::abs(nextRandomFloat(burstPrngStates_[idx]));
+            const float handQ = isExtraHand ? extraQ : 0.58f;
+            auto& coeffs = burstFormantCoeffs_[idx];
+            computeBandpassCoeffs(handFormantHz, handQ, sampleRate_, coeffs.b0, coeffs.b1, coeffs.b2, coeffs.a1, coeffs.a2);
+        });
+    }
 
     const uint32_t vSeedL = (prngState_ ^ 0x243f6a88U) * 0x9e3779b1U;
     const uint32_t vSeedR = (prngState_ ^ 0x85a308d3U) * 0xc2b2ae3dU;
@@ -465,16 +682,42 @@ void ClapSynth::trigger(const ClapSynthSettings& settings, int midiNote, float v
     velvetL_.nextPulseSample = static_cast<int64_t>(std::floor(nextUniform01(velvetL_.prng) * velvetTd_));
     velvetR_.nextPulseSample = static_cast<int64_t>(std::floor(nextUniform01(velvetR_.prng) * velvetTd_));
 
-    const float mainStartMs = 0.0f;
-    const float burstTailMs = burstCount_ > 0
-        ? kMaxTimingOffsetMs + settings.preClapDecayMs * 4.0f
-        : 0.0f;
+    const uint32_t sSeedL = (prngState_ ^ 0x517cc1b7U) * 0x85ebca77U;
+    const uint32_t sSeedR = (prngState_ ^ 0x27220a95U) * 0xc2b2ae3dU;
+    scoopPrngL_ = sSeedL != 0U ? sSeedL : 0x517cc1b7U;
+    scoopPrngR_ = sSeedR != 0U ? sSeedR : 0x27220a95U;
+
+    const uint32_t gSeedL = (prngState_ ^ 0x6a09e667U) * 0x9e3779b1U;
+    const uint32_t gSeedR = (prngState_ ^ 0xbb67ae85U) * 0xc2b2ae35U;
+    granularL_.prng = gSeedL != 0U ? gSeedL : 0x6a09e667U;
+    granularR_.prng = gSeedR != 0U ? gSeedR : 0xbb67ae85U;
+    granularL_.samplesToNext = static_cast<int>(nextUniform01(granularL_.prng) * 0.0025 * sampleRate_);
+    granularR_.samplesToNext = static_cast<int>(nextUniform01(granularR_.prng) * 0.0025 * sampleRate_);
+
+    const float mainStartMs = static_cast<float>(mainStartSamples_) * 1000.0f / sr;
+    int lastBurstSample = 0;
+    for (int i = 0; i < burstCount_; ++i) {
+        const auto idx = static_cast<size_t>(i);
+        lastBurstSample = std::max(lastBurstSample, burstStartSamples_[idx]);
+        const float panAngle = (burstPans_[idx] + 1.0f) * (0.25f * pi());
+        burstCosPan_[idx] = std::cos(panAngle);
+        burstSinPan_[idx] = std::sin(panAngle);
+        burstEnv_[idx] = burstAmplitudes_[idx];
+    }
+    lastBurstStartSample_ = lastBurstSample;
+    const float dynamicLastBurstMs = static_cast<float>(lastBurstSample) * 1000.0f / sr;
+    const float lastBurstMs = legacyHands ? kMaxTimingOffsetMs : dynamicLastBurstMs;
+    const bool hasPreActivity = burstCount_ > 0 || mainStartSamples_ > 0;
+    const float preEndMs = std::max(lastBurstMs, mainStartMs) + settings.preClapDecayMs * 4.0f;
+    const float burstTailMs = hasPreActivity ? preEndMs : 0.0f;
     const float noiseTailMs = settings.noiseAttackMs + settings.noiseHoldMs + settings.noiseDecayMs * 4.0f;
-    const float clickScale = settings.clickType == ClickType::Thump ? 2.5f : 1.0f;
+    float clickScale = 1.0f;
+    if (settings.clickType == ClickType::Thump) clickScale = 2.5f;
+    if (settings.clickType == ClickType::Snap) clickScale = 2.2f;
     const float clickTailMs = std::clamp(settings.clickDecayMs, 0.2f, 20.0f) * clickScale * 6.0f;
     const float mainTailMs = mainStartMs + std::max({ noiseTailMs, settings.toneDecayMs * 6.0f, clickTailMs, 20.0f });
     const float totalTimeMs = std::max(burstTailMs, mainTailMs);
-    totalDurationSamples_ = static_cast<int>(totalTimeMs * 0.001f * static_cast<float>(sampleRate_));
+    totalDurationSamples_ = static_cast<int>(totalTimeMs * 0.001f * sr);
 }
 
 StereoFrame ClapSynth::generateNoise(NoiseType type) noexcept {
@@ -515,6 +758,40 @@ StereoFrame ClapSynth::generateNoise(NoiseType type) noexcept {
         }
         lofiPhase_ += lofiStep_;
         return lofiHeld_;
+    }
+    if (type == NoiseType::Granular) {
+        const auto stepPink = [&](float input, std::array<float, 3>& memory) {
+            float sum = input * 0.1848f;
+            std::ranges::for_each(std::views::iota(size_t{ 0 }, memory.size()), [&](size_t i) {
+                memory[i] = pinkPoles_[i] * memory[i] + input * pinkGains_[i];
+                sum += memory[i];
+            });
+            return sum * 0.35f;
+        };
+        const float pinkL = stepPink(white.left, pinkLeft_);
+        const float pinkR = stepPink(white.right, pinkRight_);
+        const float sr = static_cast<float>(sampleRate_);
+        const auto stepGrain = [&](float w, float p, GranularChannelState& g) {
+            if (g.samplesToNext <= 0) {
+                // Stochastic multi-grain room rattle at ~45-120 Hz grain density
+                const double intervalSec = 0.00833 + 0.01389 * nextUniform01(g.prng);
+                g.samplesToNext = std::max(1, static_cast<int>(std::lround(intervalSec * sampleRate_)));
+                const float tauSec = 0.00125f + 0.00145f * static_cast<float>(nextUniform01(g.prng));
+                g.decayMul = std::exp(-1.0f / std::max(1.0f, tauSec * sr));
+                g.attackMul = std::exp(-1.0f / std::max(1.0f, 0.00022f * sr));
+                g.grainGain = 2.45f + 1.15f * static_cast<float>(nextUniform01(g.prng));
+                g.env = 1.0f;
+                g.attackEnv = 1.0f;
+            }
+            --g.samplesToNext;
+            const float shapedEnv = g.env * (1.0f - g.attackEnv);
+            g.env *= g.decayMul;
+            g.attackEnv *= g.attackMul;
+            const float bed = 0.22f * w + 0.24f * p;
+            const float burstCarrier = 0.80f * w + 0.35f * p;
+            return bed + shapedEnv * g.grainGain * burstCarrier;
+        };
+        return {stepGrain(white.left, pinkL, granularL_), stepGrain(white.right, pinkR, granularR_)};
     }
     return white;
 }
@@ -576,55 +853,108 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
     }
 
     std::array<float, 4> layerGains{};
-    const bool anySolo = std::any_of(settings.layers.begin(), settings.layers.end(), [](const auto& layer) { return layer.solo; });
+    std::array<bool, 4> layerActive{};
+    const bool anySolo = settings.layers[0].solo || settings.layers[1].solo
+                      || settings.layers[2].solo || settings.layers[3].solo;
     for (size_t layer = 0; layer < layerGains.size(); ++layer) {
         const auto& control = settings.layers[layer];
-        if (!control.mute && (!anySolo || control.solo))
-            layerGains[layer] = amplitude_ * std::pow(velocity_, std::clamp(control.velocityResponse, 0.0f, 2.0f));
+        if (!control.mute && (!anySolo || control.solo)) {
+            layerActive[layer] = true;
+            const float resp = std::clamp(control.velocityResponse, 0.0f, 2.0f);
+            if (resp != cachedVelResp_[layer]) {
+                cachedVelResp_[layer] = resp;
+                cachedVelScale_[layer] = velocity_ == 1.0f ? 1.0f : std::pow(velocity_, resp);
+            }
+            layerGains[layer] = amplitude_ * cachedVelScale_[layer];
+        }
     }
 
     float burstSignalL = 0.0f;
     float burstSignalR = 0.0f;
-    const float burstDecaySamples = std::max(1.0f, settings.preClapDecayMs * 0.001f * static_cast<float>(sampleRate_));
-    std::ranges::for_each(std::views::iota(0, burstCount_), [&](int i) {
-        const auto idx = static_cast<size_t>(i);
-        const auto age = currentSample - burstStartSamples_[idx];
-        if (age < 0 || static_cast<float>(age) >= burstDecaySamples * 4.0f) {
-            return;
-        }
+    const float sr = static_cast<float>(sampleRate_);
+    if (settings.preClapDecayMs != lastBurstDecayMs_) {
+        lastBurstDecayMs_ = settings.preClapDecayMs;
+        burstDecaySamples_ = std::max(1.0f, lastBurstDecayMs_ * 0.001f * sr);
+        maxBurstAge_ = burstDecaySamples_ * 4.0f;
+        burstDecayMul_ = fastExpNeg(1.0f / burstDecaySamples_);
+    }
+    const float maxBurstAge = maxBurstAge_;
+    if (burstCount_ > 0 && static_cast<float>(currentSample - lastBurstStartSample_) < maxBurstAge) {
+        for (int i = 0; i < burstCount_; ++i) {
+            const auto idx = static_cast<size_t>(i);
+            const auto age = currentSample - burstStartSamples_[idx];
+            if (age < 0 || static_cast<float>(age) >= maxBurstAge) {
+                continue;
+            }
 
-        const float contact = std::min(1.0f, static_cast<float>(age) * contactRiseSteps_);
-        const float env = contact * std::exp(-static_cast<float>(age) / burstDecaySamples);
-        const float rawHand = nextRandomFloat(burstPrngStates_[idx]) * whiteScale_;
-        const auto& fc = burstFormantCoeffs_[idx];
-        const float formantHand = processBiquad(rawHand, burstFormantStates_[idx], fc.b0, fc.b1, fc.b2, fc.a1, fc.a2) * 1.85f;
-        const float handSample = formantHand * env * burstAmplitudes_[idx];
-        const float panAngle = (burstPans_[idx] + 1.0f) * (0.25f * pi());
-        burstSignalL += handSample * std::cos(panAngle);
-        burstSignalR += handSample * std::sin(panAngle);
-    });
+            const float contact = std::min(1.0f, static_cast<float>(age) * contactRiseSteps_);
+            const float handSampleEnv = contact * burstEnv_[idx];
+            burstEnv_[idx] *= burstDecayMul_;
+            const float rawHand = nextRandomFloat(burstPrngStates_[idx]) * whiteScale_;
+            const auto& fc = burstFormantCoeffs_[idx];
+            const float formantHand = processBiquad(rawHand, burstFormantStates_[idx], fc.b0, fc.b1, fc.b2, fc.a1, fc.a2) * 1.85f;
+            const float handSample = formantHand * handSampleEnv;
+            burstSignalL += handSample * burstCosPan_[idx];
+            burstSignalR += handSample * burstSinPan_[idx];
+        }
+    }
 
     const float mainAge = static_cast<float>(currentSample - mainStartSamples_);
-    const float attackSamples = std::clamp(settings.noiseAttackMs, 0.0f, kMaxTimingOffsetMs)
-        * 0.001f * static_cast<float>(sampleRate_);
-    const float holdSamples = std::max(0.0f, settings.noiseHoldMs * 0.001f * static_cast<float>(sampleRate_));
-    const float decaySamples = std::max(1.0f, settings.noiseDecayMs * 0.001f * static_cast<float>(sampleRate_));
+    if (mainStartSamples_ > 0 && settings.preClapLevel > 0.001f) {
+        const float releaseSamples = std::max(1.0f, 0.0014f * sr);
+        float scoopEnv = 0.0f;
+        float leadU = 1.0f;
+        if (currentSample <= mainStartSamples_) {
+            leadU = static_cast<float>(currentSample) / static_cast<float>(mainStartSamples_);
+            scoopEnv = leadU * leadU * (0.35f + 0.65f * leadU);
+        } else if (mainAge < releaseSamples * 5.0f) {
+            scoopEnv = fastExpNeg(mainAge / releaseSamples);
+        }
+        if (scoopEnv > 0.0f) {
+            const float cutoffHz = std::min(750.0f + 7750.0f * leadU * leadU, sr * 0.45f);
+            const float alpha = 1.0f - fastExpNeg(2.0f * pi() * cutoffHz / sr);
+            const float rawScoopL = nextRandomFloat(scoopPrngL_) * whiteScale_;
+            const float rawScoopR = nextRandomFloat(scoopPrngR_) * whiteScale_;
+            scoopLpL_ += alpha * (rawScoopL - scoopLpL_);
+            scoopLpR_ += alpha * (rawScoopR - scoopLpR_);
+            const float scoopGain = 0.36f * std::clamp(settings.preClapLevel, 0.0f, 1.0f) * scoopEnv;
+            burstSignalL += scoopLpL_ * scoopGain;
+            burstSignalR += scoopLpR_ * scoopGain;
+        }
+    }
+
+    const float attackSamples = std::clamp(settings.noiseAttackMs, 0.0f, kMaxTimingOffsetMs) * 0.001f * sr;
+    const float holdSamples = std::max(0.0f, settings.noiseHoldMs * 0.001f * sr);
+    const float decaySamples = std::max(1.0f, settings.noiseDecayMs * 0.001f * sr);
     const float impact = std::clamp(settings.impactPunch, 0.0f, 1.0f);
     const float noiseEnv = computeNoiseTailEnvelope(
         mainAge, ampEnabled_, attackSamples, holdSamples, decaySamples, settings.noiseCurve);
 
-    const float toneDecaySamples = std::max(1.0f, settings.toneDecayMs * 0.001f * static_cast<float>(sampleRate_));
-    const float toneEnv = ampEnabled_ ? 1.0f : std::exp(-std::max(0.0f, mainAge) / toneDecaySamples);
-    const auto [rawNoiseL, rawNoiseR] = generateNoise(settings.noiseType);
-    // The filters use Hz, so all noise types except LoFi need whiteScale_. LoFi holds each value for a fixed time.
-    // The palm modes normalize their own output, so they get the unscaled noise.
+    const float toneDecaySamples = std::max(1.0f, settings.toneDecayMs * 0.001f * sr);
+    const float toneEnv = ampEnabled_ ? 1.0f : fastExpNeg(std::max(0.0f, mainAge) / toneDecaySamples);
+    const bool toneWanted = settings.toneLevel > 0.001f && layerActive[0] && (ampEnabled_ || toneEnv > 8.0e-5f);
+    const bool noiseFeedActive = (noiseEnv > 0.0f && settings.noiseLevel > 0.0f && layerActive[1]);
+    const bool clickMightNeedNoise = mainAge >= 0.0f && mainAge <= 0.095f * sr && settings.clickLevel > 0.001f;
+    if (!ampEnabled_ && !toneWanted && !noiseFeedActive && !clickMightNeedNoise
+        && currentSample > std::max(lastBurstStartSample_, mainStartSamples_)
+        && static_cast<float>(currentSample - lastBurstStartSample_) >= maxBurstAge
+        && mainAge > attackSamples + holdSamples + decaySamples
+        && (preFiltersSettled_ || !layerActive[3])
+        && (noiseFiltersSettled_ || !layerActive[1])) {
+        isPlaying_ = false;
+        totalSamplesPlayed_ = totalDurationSamples_;
+        return {};
+    }
+    const auto [rawNoiseL, rawNoiseR] = (ampEnabled_ || toneWanted || noiseFeedActive || clickMightNeedNoise || mainAge < 0.0f)
+        ? generateNoise(settings.noiseType)
+        : StereoFrame{ 0.0f, 0.0f };
     const float hzScale = settings.noiseType == NoiseType::LoFi ? 1.0f : whiteScale_;
 
     float clickSample = 0.0f;
-    const float sr = static_cast<float>(sampleRate_);
     const float clampedClickDecayMs = std::clamp(settings.clickDecayMs, 0.2f, 20.0f);
-    if (mainAge >= 0.0f && settings.clickLevel > 0.001f) {
+    if (clickMightNeedNoise) {
         const float nyquistClick = sr * 0.45f;
+        const bool isSnap = settings.clickType == ClickType::Snap;
         float baseClickHz = std::clamp(settings.clickFreqHz, 200.0f, nyquistClick);
         float chirpRatio = 1.65f;
         float clickGain = 1.56f;
@@ -640,8 +970,16 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
             clickGain = 1.85f;
             waveletMs = clampedClickDecayMs * 2.5f;
         }
-        const float extendedSupportMs = std::max(waveletMs, clampedClickDecayMs * 4.5f);
-        const float supportMs = clampedClickDecayMs > 1.2f ? extendedSupportMs : waveletMs;
+        if (isSnap) {
+            const float snapNorm = std::clamp(std::log2(std::clamp(settings.clickFreqHz, 1000.0f, 12000.0f) * 0.001f) * 0.27894294f, 0.0f, 1.0f);
+            baseClickHz = std::clamp(1850.0f + snapNorm * (3400.0f - 1850.0f), 200.0f, std::min(3400.0f, nyquistClick));
+            chirpRatio = 1.18f;
+            clickGain = 1.92f;
+            waveletMs = std::clamp(2.8f + clampedClickDecayMs * 1.8f, 3.2f, 14.0f);
+        }
+        const float snapTauMs = std::clamp(1.15f + clampedClickDecayMs * 0.45f, 1.2f, 4.5f);
+        const float extendedSupportMs = std::max(waveletMs, isSnap ? snapTauMs * 4.0f : clampedClickDecayMs * 4.5f);
+        const float supportMs = (clampedClickDecayMs > 1.2f || isSnap) ? extendedSupportMs : waveletMs;
         const float supportSamples = std::max(4.0f, supportMs * 0.001f * sr);
         // Ramp the onset over one 48 kHz sample and start the wavelet after the ramp.
         // This keeps the onset peak and energy the same at every rate.
@@ -652,8 +990,11 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
             float waveletPacket = 0.0f;
             if (age < supportSamples) {
                 const float u = age / supportSamples;
-                const float tauSamples = std::max(2.0f, (clampedClickDecayMs > 1.2f ? clampedClickDecayMs : waveletMs * 0.32f) * 0.001f * sr);
-                const float chirpEnv = std::exp(-age / std::max(1.5f, waveletMs * 0.35f * 0.001f * sr));
+                const float legacyTauMs = clampedClickDecayMs > 1.2f ? clampedClickDecayMs : waveletMs * 0.32f;
+                const float tauMs = isSnap ? snapTauMs : legacyTauMs;
+                const float tauSamples = std::max(2.0f, tauMs * 0.001f * sr);
+                const float chirpSpanMs = isSnap ? 0.45f : waveletMs * 0.35f;
+                const float chirpEnv = std::exp(-age / std::max(1.5f, chirpSpanMs * 0.001f * sr));
                 const float instHz = std::clamp(baseClickHz * (1.0f + (chirpRatio - 1.0f) * chirpEnv), 40.0f, nyquistClick);
                 const float wInst = 2.0f * pi() * instHz / sr;
                 const float taper = std::cos(0.5f * pi() * u);
@@ -666,6 +1007,15 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
                     carrier = carrier * (1.0f - 0.55f * tailBlend) + rawNoiseL * (0.65f * tailBlend);
                 }
                 waveletPacket = carrier * minPhaseEnv * diffNorm;
+                if (isSnap) {
+                    // Crisp 0.65 ms flesh-on-thenar skin snap transient atop the 1.85-3.4 kHz cavity pop
+                    const float skinHz = std::min(instHz * 2.25f, nyquistClick);
+                    const float wSkin = 2.0f * pi() * skinHz / sr;
+                    const float skinEnv = std::exp(-age / std::max(1.5f, 0.00065f * sr)) * taper * onset;
+                    const float skinDiffNorm = 1.0f / std::max(0.22f * 48000.0f / sr, 2.0f * std::sin(0.5f * wSkin));
+                    waveletPacket += static_cast<float>(std::cos(clickSkinPhase_)) * skinEnv * skinDiffNorm * 0.58f;
+                    if (onset >= 1.0f) clickSkinPhase_ += static_cast<double>(wSkin);
+                }
                 if (onset >= 1.0f) clickPhase_ += static_cast<double>(wInst);
             }
             clickSample = (waveletPacket - clickPrevWavelet_) * clickGain * settings.clickLevel;
@@ -674,38 +1024,89 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
     }
 
     // Impact density runs fast (2 ms) log-domain transient compression into 2x oversampled ADAA saturation.
-    const float rawAttackSat = std::exp(-mainAge / (0.008f * sr));
-    const float attackSat = mainAge >= 0.0f ? rawAttackSat : 0.0f;
-    StereoFrame shapedNoise{ rawNoiseL, rawNoiseR };
-    if (impact > 0.001f) {
-        shapedNoise = impactNoiseSat_.process(rawNoiseL, rawNoiseR, impact * attackSat, 1.15f, sampleRate_);
-    }
-    const float totalNoiseL = shapedNoise.left * hzScale * noiseEnv * settings.noiseLevel;
-    const float totalNoiseR = shapedNoise.right * hzScale * noiseEnv * settings.noiseLevel;
-
     if (std::abs(settings.noiseHPF - lastHPF_) > 0.1f) {
         lastHPF_ = settings.noiseHPF;
         computeHighpassCoeffs(lastHPF_, sampleRate_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
     }
-    const float filteredHP_L = processBiquad(
-        processBiquad(totalNoiseL, noiseHPF_L_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_),
-        noiseHPF2_L_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
-    const float filteredHP_R = processBiquad(
-        processBiquad(totalNoiseR, noiseHPF_R_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_),
-        noiseHPF2_R_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
-
     if (std::abs(settings.noiseLPF - lastLPF_) > 0.1f) {
         lastLPF_ = settings.noiseLPF;
         computeLowpassCoeffs(lastLPF_, sampleRate_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
     }
-    float filteredNoiseL = processBiquad(
-        processBiquad(filteredHP_L, noiseLPF_L_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_),
-        noiseLPF2_L_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
-    float filteredNoiseR = processBiquad(
-        processBiquad(filteredHP_R, noiseLPF_R_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_),
-        noiseLPF2_R_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
-    if (!ampEnabled_ && mainAge >= 0.0f) {
-        const float snapSamples = 0.0022f * static_cast<float>(sampleRate_);
+
+    if (settings.pitchBendSemitones != lastBendSemis_) {
+        lastBendSemis_ = settings.pitchBendSemitones;
+        cachedBendRatio_ = std::abs(lastBendSemis_) > 1.0e-4f
+            ? std::exp2(std::clamp(lastBendSemis_, -48.0f, 48.0f) / 12.0f)
+            : 1.0f;
+    }
+    const float bendRatio = cachedBendRatio_;
+
+    float filteredNoiseL = 0.0f;
+    float filteredNoiseR = 0.0f;
+    if (noiseFeedActive) {
+        noiseFiltersSettled_ = false;
+        StereoFrame shapedNoise{ rawNoiseL, rawNoiseR };
+        if (impact > 0.001f && mainAge < 0.120f * sr) {
+            const float attackSat = mainAge >= 0.0f ? fastExpNeg(mainAge / (0.008f * sr)) : 0.0f;
+            shapedNoise = impactNoiseSat_.process(rawNoiseL, rawNoiseR, impact * attackSat, 1.15f, sampleRate_);
+        }
+        const float noiseGain = hzScale * noiseEnv * settings.noiseLevel;
+#if defined(OPENCLAPPER_SSE2)
+        const std::array<float, 2> inPair{ shapedNoise.left * noiseGain, shapedNoise.right * noiseGain };
+        __m128 nV = load2f(inPair);
+        nV = stepBiquad2(nV, noiseDf2S1_[0], noiseDf2S2_[0], b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
+        nV = stepBiquad2(nV, noiseDf2S1_[1], noiseDf2S2_[1], b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
+        nV = stepBiquad2(nV, noiseDf2S1_[2], noiseDf2S2_[2], b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
+        nV = stepBiquad2(nV, noiseDf2S1_[3], noiseDf2S2_[3], b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
+        std::array<float, 2> outPair{};
+        store2f(outPair, nV);
+        filteredNoiseL = outPair[0];
+        filteredNoiseR = outPair[1];
+#else
+        const float totalNoiseL = shapedNoise.left * noiseGain;
+        const float totalNoiseR = shapedNoise.right * noiseGain;
+        const float filteredHP_L = processBiquad(
+            processBiquad(totalNoiseL, noiseHPF_L_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_),
+            noiseHPF2_L_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
+        const float filteredHP_R = processBiquad(
+            processBiquad(totalNoiseR, noiseHPF_R_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_),
+            noiseHPF2_R_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
+        filteredNoiseL = processBiquad(
+            processBiquad(filteredHP_L, noiseLPF_L_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_),
+            noiseLPF2_L_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
+        filteredNoiseR = processBiquad(
+            processBiquad(filteredHP_R, noiseLPF_R_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_),
+            noiseLPF2_R_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
+#endif
+    } else if (!noiseFiltersSettled_ && layerActive[1]) {
+#if defined(OPENCLAPPER_SSE2)
+        __m128 nV = _mm_setzero_ps();
+        nV = stepBiquad2(nV, noiseDf2S1_[0], noiseDf2S2_[0], b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
+        nV = stepBiquad2(nV, noiseDf2S1_[1], noiseDf2S2_[1], b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
+        nV = stepBiquad2(nV, noiseDf2S1_[2], noiseDf2S2_[2], b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
+        nV = stepBiquad2(nV, noiseDf2S1_[3], noiseDf2S2_[3], b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
+        std::array<float, 2> outPair{};
+        store2f(outPair, nV);
+        filteredNoiseL = outPair[0];
+        filteredNoiseR = outPair[1];
+#else
+        const float filteredHP_L = processBiquad(
+            processBiquad(0.0f, noiseHPF_L_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_),
+            noiseHPF2_L_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
+        const float filteredHP_R = processBiquad(
+            processBiquad(0.0f, noiseHPF_R_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_),
+            noiseHPF2_R_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
+        filteredNoiseL = processBiquad(
+            processBiquad(filteredHP_L, noiseLPF_L_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_),
+            noiseLPF2_L_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
+        filteredNoiseR = processBiquad(
+            processBiquad(filteredHP_R, noiseLPF_R_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_),
+            noiseLPF2_R_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
+#endif
+    }
+
+    if (!ampEnabled_ && mainAge >= 0.0f && (filteredNoiseL != 0.0f || filteredNoiseR != 0.0f)) {
+        const float snapSamples = 0.0022f * sr;
         if (mainAge < snapSamples) {
             const float snap = 1.0f + 2.0f * (1.0f - mainAge / snapSamples);
             filteredNoiseL *= snap;
@@ -713,10 +1114,7 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
         }
     }
 
-    const float bendRatio = std::abs(settings.pitchBendSemitones) > 1.0e-4f
-        ? std::exp2(std::clamp(settings.pitchBendSemitones, -48.0f, 48.0f) / 12.0f)
-        : 1.0f;
-    if (mainAge >= 0.0f && settings.noiseResonance > 0.001f) {
+    if (!noiseFiltersSettled_ && layerActive[1] && mainAge >= 0.0f && settings.noiseResonance > 0.001f) {
         const float resonance = std::clamp(settings.noiseResonance, 0.0f, 1.0f);
         const float resQ = 2.5f + resonance * 19.5f;
         const float nyquistGuard = sr * 0.45f;
@@ -724,50 +1122,87 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
         if (std::abs(resFreq - lastNoiseResFreq_) > 0.4f || std::abs(resQ - lastNoiseResQ_) > 0.02f) {
             lastNoiseResFreq_ = resFreq;
             lastNoiseResQ_ = resQ;
-            const float detuneL = std::exp2(-6.0f / 1200.0f);
-            const float detuneR = std::exp2(6.0f / 1200.0f);
-            computeBandpassCoeffs(std::clamp(resFreq * detuneL, 40.0f, nyquistGuard), resQ, sampleRate_,
+            constexpr float kResDetuneL = 0.99654026f; // exp2(-6 / 1200)
+            constexpr float kResDetuneR = 1.00347175f; // exp2(6 / 1200)
+            computeBandpassCoeffs(std::clamp(resFreq * kResDetuneL, 40.0f, nyquistGuard), resQ, sampleRate_,
                                   b0_nr_, b1_nr_, b2_nr_, a1_nr_, a2_nr_);
-            computeBandpassCoeffs(std::clamp(resFreq * detuneR, 40.0f, nyquistGuard), resQ, sampleRate_,
+            computeBandpassCoeffs(std::clamp(resFreq * kResDetuneR, 40.0f, nyquistGuard), resQ, sampleRate_,
                                   b0_nrr_, b1_nrr_, b2_nrr_, a1_nrr_, a2_nrr_);
+            noiseResGain_ = resonance * (0.85f + 0.45f * std::sqrt(resQ));
         }
-        const float resL = processBiquad(filteredNoiseL, noiseResL_, b0_nr_, b1_nr_, b2_nr_, a1_nr_, a2_nr_);
-        const float resR = processBiquad(filteredNoiseR, noiseResR_, b0_nrr_, b1_nrr_, b2_nrr_, a1_nrr_, a2_nrr_);
-        const float resGain = resonance * (0.85f + 0.45f * std::sqrt(resQ));
-        filteredNoiseL += resL * resGain;
-        filteredNoiseR += resR * resGain;
+        const float resL = b0_nr_ * (filteredNoiseL - noiseResL_.x2) - a1_nr_ * noiseResL_.y1 - a2_nr_ * noiseResL_.y2;
+        noiseResL_.x2 = noiseResL_.x1;
+        noiseResL_.x1 = filteredNoiseL;
+        noiseResL_.y2 = noiseResL_.y1;
+        noiseResL_.y1 = resL;
+        const float resR = b0_nrr_ * (filteredNoiseR - noiseResR_.x2) - a1_nrr_ * noiseResR_.y1 - a2_nrr_ * noiseResR_.y2;
+        noiseResR_.x2 = noiseResR_.x1;
+        noiseResR_.x1 = filteredNoiseR;
+        noiseResR_.y2 = noiseResR_.y1;
+        noiseResR_.y1 = resR;
+        filteredNoiseL += resL * noiseResGain_;
+        filteredNoiseR += resR * noiseResGain_;
+    }
+
+    if (!noiseFeedActive && !noiseFiltersSettled_ && mainAge > attackSamples + holdSamples + decaySamples) {
+        const float tailState = std::abs(filteredNoiseL) + std::abs(filteredNoiseR)
+            + std::abs(noiseDf2S1_[3][0]) + std::abs(noiseDf2S1_[3][1])
+            + std::abs(noiseLPF2_L_.y1) + std::abs(noiseLPF2_L_.y2)
+            + std::abs(noiseResL_.y1) + std::abs(noiseResL_.y2);
+        if (tailState < 1.0e-8f) {
+            noiseFiltersSettled_ = true;
+        }
     }
 
     float toneSampleL = 0.0f;
     float toneSampleR = 0.0f;
-    if (mainAge >= 0.0f && settings.toneLevel > 0.001f) {
-        const float pitchDecaySamples = std::max(1.0f, std::clamp(settings.tonePitchDecayMs, 3.0f, 600.0f)
-            * 0.001f * static_cast<float>(sampleRate_));
-        const float pitchSemitones = std::clamp(settings.tonePitchEnv, -24.0f, 24.0f)
-            * std::exp(-std::max(0.0f, mainAge) / pitchDecaySamples);
-        const float pitchRatio = std::exp2(pitchSemitones / 12.0f);
-        const float nyquistGuard = static_cast<float>(sampleRate_) * 0.48f;
+    if (mainAge >= 0.0f && toneWanted) {
+        const float pitchDecaySamples = std::max(1.0f, std::clamp(settings.tonePitchDecayMs, 3.0f, 600.0f) * 0.001f * sr);
+        const float pitchSemitones = std::abs(settings.tonePitchEnv) > 1.0e-4f
+            ? (std::clamp(settings.tonePitchEnv, -24.0f, 24.0f) * fastExpNeg(mainAge / pitchDecaySamples))
+            : 0.0f;
+        const float pitchRatio = std::abs(pitchSemitones) > 1.0e-3f ? std::exp2(pitchSemitones * (1.0f / 12.0f)) : 1.0f;
+        const float nyquistGuard = sr * 0.48f;
         const float fundamental = std::clamp(kBasePitchHz * keyTrackingRatio_ * pitchRatio * bendRatio,
                                              20.0f, nyquistGuard);
         const float toneQ = std::clamp(settings.toneQ, 0.5f, 12.0f);
-        const float detuneL = std::exp2(-8.5f / 1200.0f);
-        const float detuneR = std::exp2(9.5f / 1200.0f);
-        if (std::abs(fundamental - lastToneFrequency_) > 0.4f || std::abs(toneQ - lastToneQ_) > 0.01f) {
+        const float palmFormant = std::clamp(settings.palmFormant, -1.0f, 1.0f);
+        constexpr float detuneL = 0.99510202f; // exp2(-8.5 / 1200)
+        constexpr float detuneR = 1.00550298f; // exp2(9.5 / 1200)
+        if (std::abs(fundamental - lastToneFrequency_) > 1.2f || std::abs(toneQ - lastToneQ_) > 0.01f) {
             lastToneFrequency_ = fundamental;
             lastToneQ_ = toneQ;
             const float fundL = std::clamp(fundamental * detuneL, 20.0f, nyquistGuard);
             const float fundR = std::clamp(fundamental * detuneR, 20.0f, nyquistGuard);
             palmModalL_.configure(fundL, toneQ, sampleRate_);
             palmModalR_.configure(fundR, toneQ, sampleRate_);
-            // Stereo bloom with opposite formant skew across 900-1700 Hz for crowd-clap depth.
             const float bloomBaseHz = std::clamp(980.0f + fundamental * 0.28f, 900.0f, 1700.0f);
             const float bloomHzL = std::clamp(bloomBaseHz * 0.92f, 900.0f, 1700.0f);
             const float bloomHzR = std::clamp(bloomBaseHz * 1.08f, 900.0f, 1700.0f);
             computeBandpassCoeffs(bloomHzL, 0.72f, sampleRate_, bloomCoeffsL_.b0, bloomCoeffsL_.b1, bloomCoeffsL_.b2, bloomCoeffsL_.a1, bloomCoeffsL_.a2);
             computeBandpassCoeffs(bloomHzR, 0.72f, sampleRate_, bloomCoeffsR_.b0, bloomCoeffsR_.b1, bloomCoeffsR_.b2, bloomCoeffsR_.a1, bloomCoeffsR_.a2);
         }
+        if (std::abs(palmFormant) > 0.0005f
+            && (std::abs(palmFormant - lastPalmFormant_) > 0.005f || std::abs(toneQ - lastFormantQ_) > 0.01f)) {
+            lastPalmFormant_ = palmFormant;
+            lastFormantQ_ = toneQ;
+            const float amount = std::abs(palmFormant);
+            const float keyScale = 0.85f + 0.15f * std::clamp(keyTrackingRatio_, 0.5f, 1.6f);
+            const float maxFormantHz = std::min(2300.0f, nyquistGuard);
+            const float cuppedHz = std::clamp((1010.0f + 180.0f * palmFormant) * keyScale, 850.0f, std::min(1380.0f, maxFormantHz));
+            const float flatHz = std::clamp((1900.0f + 350.0f * palmFormant) * keyScale, 1500.0f, maxFormantHz);
+            const float cavityQ = 1.8f + 2.6f * amount + 0.15f * std::min(toneQ, 8.0f);
+            computeBandpassCoeffs(std::clamp(cuppedHz * 0.96f, 850.0f, maxFormantHz), cavityQ, sampleRate_,
+                                  palmCuppedCoeffsL_.b0, palmCuppedCoeffsL_.b1, palmCuppedCoeffsL_.b2, palmCuppedCoeffsL_.a1, palmCuppedCoeffsL_.a2);
+            computeBandpassCoeffs(std::clamp(cuppedHz * 1.04f, 850.0f, maxFormantHz), cavityQ, sampleRate_,
+                                  palmCuppedCoeffsR_.b0, palmCuppedCoeffsR_.b1, palmCuppedCoeffsR_.b2, palmCuppedCoeffsR_.a1, palmCuppedCoeffsR_.a2);
+            computeBandpassCoeffs(std::clamp(flatHz * 0.96f, 850.0f, maxFormantHz), cavityQ, sampleRate_,
+                                  palmFlatCoeffsL_.b0, palmFlatCoeffsL_.b1, palmFlatCoeffsL_.b2, palmFlatCoeffsL_.a1, palmFlatCoeffsL_.a2);
+            computeBandpassCoeffs(std::clamp(flatHz * 1.04f, 850.0f, maxFormantHz), cavityQ, sampleRate_,
+                                  palmFlatCoeffsR_.b0, palmFlatCoeffsR_.b1, palmFlatCoeffsR_.b2, palmFlatCoeffsR_.a1, palmFlatCoeffsR_.a2);
+        }
         const float impulse = mainAge < 1.0f ? 2.2f : 0.0f;
-        const float knockEnv = std::exp(-mainAge / std::max(1.0f, 0.006f * sr));
+        const float knockEnv = fastExpNeg(mainAge / std::max(1.0f, 0.006f * sr));
         const float modalDriveWeight = 0.30f + 0.70f * knockEnv;
         const float knockL = palmModalL_.process(impulse + rawNoiseL * modalDriveWeight);
         const float knockR = palmModalR_.process(impulse + rawNoiseR * modalDriveWeight);
@@ -778,21 +1213,37 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
         const float bloomR = processBiquad(rawNoiseR * hzScale, toneBloomFilterR_,
                                            bloomCoeffsR_.b0, bloomCoeffsR_.b1, bloomCoeffsR_.b2, bloomCoeffsR_.a1, bloomCoeffsR_.a2)
             * (0.70f * bloomMix);
+        float formantL = 0.0f;
+        float formantR = 0.0f;
+        if (std::abs(palmFormant) > 0.0005f) {
+            const float amount = std::abs(palmFormant);
+            const float negBias = std::max(0.0f, -palmFormant);
+            const float posBias = std::max(0.0f, palmFormant);
+            const float cuppedGain = amount * (0.45f + 1.15f * negBias);
+            const float flatGain = amount * (0.45f + 1.20f * posBias);
+            const float exciteWeight = 0.38f + 0.62f * knockEnv;
+            const float exciteL = impulse * 0.35f + rawNoiseL * hzScale * exciteWeight;
+            const float exciteR = impulse * 0.35f + rawNoiseR * hzScale * exciteWeight;
+            const float cupL = processBiquad(exciteL, palmCuppedL_, palmCuppedCoeffsL_.b0, palmCuppedCoeffsL_.b1, palmCuppedCoeffsL_.b2, palmCuppedCoeffsL_.a1, palmCuppedCoeffsL_.a2);
+            const float cupR = processBiquad(exciteR, palmCuppedR_, palmCuppedCoeffsR_.b0, palmCuppedCoeffsR_.b1, palmCuppedCoeffsR_.b2, palmCuppedCoeffsR_.a1, palmCuppedCoeffsR_.a2);
+            const float fltL = processBiquad(exciteL, palmFlatL_, palmFlatCoeffsL_.b0, palmFlatCoeffsL_.b1, palmFlatCoeffsL_.b2, palmFlatCoeffsL_.a1, palmFlatCoeffsL_.a2);
+            const float fltR = processBiquad(exciteR, palmFlatR_, palmFlatCoeffsR_.b0, palmFlatCoeffsR_.b1, palmFlatCoeffsR_.b2, palmFlatCoeffsR_.a1, palmFlatCoeffsR_.a2);
+            formantL = cupL * cuppedGain + fltL * flatGain;
+            formantR = cupR * cuppedGain + fltR * flatGain;
+        }
         float thumpL = 0.0f;
         float thumpR = 0.0f;
         if (impact > 0.001f && mainAge < 0.050f * sr) {
-            const float lpCoeffL = 1.0f - std::exp(-2.0f * pi() * (340.0f * detuneL) / sr);
-            const float lpCoeffR = 1.0f - std::exp(-2.0f * pi() * (340.0f * detuneR) / sr);
-            impactLpL_ += lpCoeffL * (rawNoiseL * hzScale - impactLpL_);
-            impactLpR_ += lpCoeffR * (rawNoiseR * hzScale - impactLpR_);
-            const float thumpEnv = std::exp(-mainAge / (0.016f * sr));
+            impactLpL_ += impactLpCoeffL_ * (rawNoiseL * hzScale - impactLpL_);
+            impactLpR_ += impactLpCoeffR_ * (rawNoiseR * hzScale - impactLpR_);
+            const float thumpEnv = fastExpNeg(mainAge / (0.016f * sr));
             thumpL = impactLpL_ * thumpEnv * impact * 2.2f;
             thumpR = impactLpR_ * thumpEnv * impact * 2.2f;
         }
-        const float knockGain = 1.28f + 0.45f * std::min(toneQ, 6.0f) / 6.0f;
-        toneSampleL = knockL * knockGain + bloomL + thumpL;
-        toneSampleR = knockR * knockGain + bloomR + thumpR;
-        if (impact > 0.001f) {
+        const float knockGain = 1.28f + 0.45f * std::min(toneQ, 6.0f) * (1.0f / 6.0f);
+        toneSampleL = knockL * knockGain + bloomL + formantL + thumpL;
+        toneSampleR = knockR * knockGain + bloomR + formantR + thumpR;
+        if (impact > 0.001f && mainAge < 0.090f * sr) {
             const auto satTone = impactToneSat_.process(toneSampleL, toneSampleR, impact * knockEnv, 0.75f, sampleRate_);
             toneSampleL = satTone.left;
             toneSampleR = satTone.right;
@@ -805,38 +1256,81 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
             lastToneLPF_ = settings.toneLPF;
             computeLowpassCoeffs(lastToneLPF_, sampleRate_, b0_tl_, b1_tl_, b2_tl_, a1_tl_, a2_tl_);
         }
+#if defined(OPENCLAPPER_SSE2)
+        {
+            const std::array<float, 2> tIn{ toneSampleL, toneSampleR };
+            __m128 tV = load2f(tIn);
+            tV = stepBiquad2(tV, toneDf2S1_[0], toneDf2S2_[0], b0_th_, b1_th_, b2_th_, a1_th_, a2_th_);
+            tV = stepBiquad2(tV, toneDf2S1_[1], toneDf2S2_[1], b0_tl_, b1_tl_, b2_tl_, a1_tl_, a2_tl_);
+            std::array<float, 2> tOut{};
+            store2f(tOut, tV);
+            toneSampleL = tOut[0];
+            toneSampleR = tOut[1];
+        }
+#else
         toneSampleL = processBiquad(toneSampleL, toneHPF_L_, b0_th_, b1_th_, b2_th_, a1_th_, a2_th_);
         toneSampleL = processBiquad(toneSampleL, toneLPF_L_, b0_tl_, b1_tl_, b2_tl_, a1_tl_, a2_tl_);
         toneSampleR = processBiquad(toneSampleR, toneHPF_R_, b0_th_, b1_th_, b2_th_, a1_th_, a2_th_);
         toneSampleR = processBiquad(toneSampleR, toneLPF_R_, b0_tl_, b1_tl_, b2_tl_, a1_tl_, a2_tl_);
+#endif
         const float bodyLevel = toneEnv * settings.toneLevel;
         toneSampleL *= bodyLevel;
         toneSampleR *= bodyLevel;
     }
 
-    if (settings.noiseStereoWidth != 1.0f) {
+    if (settings.noiseStereoWidth != 1.0f && (filteredNoiseL != 0.0f || filteredNoiseR != 0.0f)) {
         const float mid = (filteredNoiseL + filteredNoiseR) * 0.5f;
         const float side = (filteredNoiseL - filteredNoiseR) * 0.5f * settings.noiseStereoWidth;
         filteredNoiseL = mid + side;
         filteredNoiseR = mid - side;
     }
 
-    const float preHighL = processBiquad(
-        processBiquad(burstSignalL, preHPF_L_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_),
-        preHPF2_L_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
-    const float preHighR = processBiquad(
-        processBiquad(burstSignalR, preHPF_R_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_),
-        preHPF2_R_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
-    float preLeft = processBiquad(
-        processBiquad(preHighL, preLPF_L_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_),
-        preLPF2_L_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
-    float preRight = processBiquad(
-        processBiquad(preHighR, preLPF_R_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_),
-        preLPF2_R_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
-    const float preMid = (preLeft + preRight) * 0.5f;
-    const float preSide = (preLeft - preRight) * 0.5f * settings.noiseStereoWidth;
-    preLeft = preMid + preSide;
-    preRight = preMid - preSide;
+    float preLeft = 0.0f;
+    float preRight = 0.0f;
+    if (burstSignalL != 0.0f || burstSignalR != 0.0f) {
+        preFiltersSettled_ = false;
+    }
+    if (!preFiltersSettled_ && layerActive[3]) {
+#if defined(OPENCLAPPER_SSE2)
+        const std::array<float, 2> pIn{ burstSignalL, burstSignalR };
+        __m128 pV = load2f(pIn);
+        pV = stepBiquad2(pV, preDf2S1_[0], preDf2S2_[0], b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
+        pV = stepBiquad2(pV, preDf2S1_[1], preDf2S2_[1], b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
+        pV = stepBiquad2(pV, preDf2S1_[2], preDf2S2_[2], b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
+        pV = stepBiquad2(pV, preDf2S1_[3], preDf2S2_[3], b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
+        std::array<float, 2> pOut{};
+        store2f(pOut, pV);
+        preLeft = pOut[0];
+        preRight = pOut[1];
+#else
+        const float preHighL = processBiquad(
+            processBiquad(burstSignalL, preHPF_L_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_),
+            preHPF2_L_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
+        const float preHighR = processBiquad(
+            processBiquad(burstSignalR, preHPF_R_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_),
+            preHPF2_R_, b0_h_, b1_h_, b2_h_, a1_h_, a2_h_);
+        preLeft = processBiquad(
+            processBiquad(preHighL, preLPF_L_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_),
+            preLPF2_L_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
+        preRight = processBiquad(
+            processBiquad(preHighR, preLPF_R_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_),
+            preLPF2_R_, b0_l_, b1_l_, b2_l_, a1_l_, a2_l_);
+#endif
+        if (settings.noiseStereoWidth != 1.0f) {
+            const float preMid = (preLeft + preRight) * 0.5f;
+            const float preSide = (preLeft - preRight) * 0.5f * settings.noiseStereoWidth;
+            preLeft = preMid + preSide;
+            preRight = preMid - preSide;
+        }
+        if (burstSignalL == 0.0f && burstSignalR == 0.0f
+            && currentSample > std::max(lastBurstStartSample_, mainStartSamples_)
+            && std::abs(preLeft) + std::abs(preRight)
+               + std::abs(preDf2S1_[3][0]) + std::abs(preDf2S1_[3][1])
+               + std::abs(preLPF2_L_.y1) + std::abs(preLPF2_L_.y2)
+               + std::abs(preLPF2_R_.y1) + std::abs(preLPF2_R_.y2) < 1.0e-8f) {
+            preFiltersSettled_ = true;
+        }
+    }
 
     const std::array<StereoFrame, 4> layers{{
         {toneSampleL * layerGains[0], toneSampleR * layerGains[0]},
@@ -873,7 +1367,12 @@ StereoFrame ClapSynth::processSample(const ClapSynthSettings& settings, bool* ma
         palmModalR_.reset();
         toneBloomFilterL_.reset();
         toneBloomFilterR_.reset();
+        palmCuppedL_.reset();
+        palmCuppedR_.reset();
+        palmFlatL_.reset();
+        palmFlatR_.reset();
         clickPhase_ = 0.0;
+        clickSkinPhase_ = 0.0;
         clickPrevWavelet_ = 0.0f;
         return {};
     }

@@ -64,10 +64,11 @@ constexpr unsigned kBodyBit = 1u << kBody, kNoiseBit = 1u << kNoise, kTransientB
                    kPreClapBit = 1u << kPreClap;
 
 // Texture, the noise filters, noise width and Impact shape more than one layer.
-constexpr std::array<LayerControl, 31> kLayerControls{{
+constexpr std::array<LayerControl, 34> kLayerControls{{
     { params::kToneQ, kBodyBit }, { params::kToneDecay, kBodyBit }, { params::kTonePitchEnv, kBodyBit },
     { params::kTonePitchDecay, kBodyBit }, { params::kToneHPF, kBodyBit }, { params::kToneLPF, kBodyBit },
     { params::kToneLevel, kBodyBit }, { "body_velocity", kBodyBit }, { params::kImpactPunch, kBodyBit | kNoiseBit },
+    { params::kPalmFormant, kBodyBit },
     { params::kNoiseType, kBodyBit | kNoiseBit | kTransientBit }, { params::kNoiseAttack, kNoiseBit },
     { params::kNoiseHold, kNoiseBit }, { params::kNoiseDecay, kNoiseBit }, { params::kNoiseCurve, kNoiseBit },
     { params::kNoiseResonance, kNoiseBit },
@@ -77,6 +78,7 @@ constexpr std::array<LayerControl, 31> kLayerControls{{
     { params::kClickLevel, kTransientBit }, { "click_velocity", kTransientBit },
     { params::kPreBursts, kPreClapBit }, { params::kPreSpread, kPreClapBit }, { params::kPreDecay, kPreClapBit },
     { params::kPreJitter, kPreClapBit }, { params::kFlamSpread, kPreClapBit }, { params::kPreLevel, kPreClapBit },
+    { params::kPreShift, kPreClapBit }, { params::kCrowdDensity, kPreClapBit },
 }};
 } // namespace
 
@@ -265,8 +267,9 @@ void ControlGroup::resized() {
     // The Mute and Solo chips add a second header row to a stacked layer card.
     const int headerHeight = layer_ < 0 ? 53 : 92;
     const int padding = layer_ < 0 ? 5 : 2;
+    const int sidePadding = layer_ < 0 ? 4 : 2;
     const auto stackedArea = getLocalBounds().withTrimmedTop(headerHeight).reduced(12, padding);
-    const auto sideArea = getLocalBounds().withTrimmedLeft(143).reduced(5, 4);
+    const auto sideArea = getLocalBounds().withTrimmedLeft(143).reduced(5, sidePadding);
     const auto area = stacked_ ? stackedArea : sideArea;
     const int totalControls = static_cast<int>(controls_.size());
     const int rowCount = (!stacked_ && columns_ == 2 && totalControls == 2) ? 2 : rows();
@@ -301,9 +304,11 @@ ControlPage::ControlPage(Apvts& state, Page page) : page_(page) {
             break;
         case Page::layers:
             group("Pre-clap", 3, {{kPreBursts,"Bursts"}, {kPreSpread,"Spacing"}, {kPreLevel,"Level"},
-                {kPreDecay,"Burst decay"}, {kPreJitter,"Humanize"}, {kFlamSpread,"Pan spread"}}, false, kPreClap);
+                {kPreDecay,"Burst decay"}, {kPreJitter,"Humanize"}, {kFlamSpread,"Pan spread"},
+                {kPreShift,"Pre-shift"}, {kCrowdDensity,"Crowd"}}, false, kPreClap);
             group("Tuned body", 3, {{kToneQ,"Resonance"}, {kToneDecay,"Decay"}, {kToneLevel,"Level"}, {kImpactPunch,"Impact"},
-                {kTonePitchEnv,"Pitch sweep"}, {kTonePitchDecay,"Sweep time"}, {kToneHPF,"Low cut"}, {kToneLPF,"High cut"}}, false, kBody);
+                {kTonePitchEnv,"Pitch sweep"}, {kTonePitchDecay,"Sweep time"}, {kToneHPF,"Low cut"}, {kToneLPF,"High cut"},
+                {kPalmFormant,"Formant"}}, false, kBody);
             group("Noise", 3, {{kNoiseType,"Texture"}, {kNoiseAttack,"Attack"}, {kNoiseHold,"Hold"}, {kNoiseDecay,"Decay"}, {kNoiseCurve,"Curve"},
                 {kNoiseHPF,"Low cut"}, {kNoiseLPF,"High cut"}, {kNoiseStereoWidth,"Stereo width"}, {kNoiseLevel,"Level"}, {kNoiseResonance,"Noise tone"}}, false, kNoise);
             group("Transient", 2, {{kClickType,"Shape"}, {kClickFreq,"Frequency"}, {kClickDecay,"Decay"}, {kClickLevel,"Level"}}, false, kTransient);
@@ -346,8 +351,8 @@ void ControlPage::resized() {
         groups_[4]->setBounds(outputCard);
         return;
     }
-    // Every card keeps room for its heading and Lock button. Rows past the first share the rest.
-    constexpr int minCardHeight = 80;
+    // Every card keeps room for its heading and Lock button. Layer cards use a left sidebar, so rows share height evenly.
+    const int minCardHeight = page_ == Page::layers ? 55 : 80;
     const auto layoutStacked = [&](juce::Rectangle<int> target, size_t start, size_t end) {
         const int n = static_cast<int>(end - start);
         const int rows = std::accumulate(groups_.begin() + static_cast<ptrdiff_t>(start),
@@ -388,15 +393,17 @@ void drawBars(juce::Graphics& g, juce::Rectangle<float> plot, std::span<const fl
     const float step = plot.getWidth() / static_cast<float>(upper.size());
     std::ranges::for_each(std::views::iota(size_t{ 0 }, upper.size()), [&](size_t i) {
         const float x = plot.getX() + static_cast<float>(i) * step;
-        g.fillRect(x, plot.getCentreY() - upper[i] * gain, step + 0.25f, (upper[i] - lower[i]) * gain);
+        const float width = std::min(step + 0.25f, plot.getRight() - x);
+        g.fillRect(x, plot.getCentreY() - upper[i] * gain, width, (upper[i] - lower[i]) * gain);
     });
 }
 
 void binFrames(std::span<const core::StereoFrame> frames, std::span<float> upper, std::span<float> lower) {
     std::ranges::fill(upper, 0.0f);
     std::ranges::fill(lower, 0.0f);
+    if (frames.empty() || upper.empty()) return;
     std::ranges::for_each(std::views::iota(size_t{ 0 }, frames.size()), [&](size_t i) {
-        const auto bin = i * upper.size() / frames.size();
+        const auto bin = std::min(upper.size() - 1, i * upper.size() / frames.size());
         upper[bin] = std::max({ upper[bin], frames[i].left, frames[i].right });
         lower[bin] = std::min({ lower[bin], frames[i].left, frames[i].right });
     });
@@ -405,11 +412,31 @@ void binFrames(std::span<const core::StereoFrame> frames, std::span<float> upper
 
 int waveformDurationMs(const core::ClapSynthSettings& settings) {
     if (settings.ampEnabled) return juce::jlimit(300, 1500, kHeldNoteMs + juce::roundToInt(settings.ampReleaseMs));
-    const float noiseEndMs = settings.noiseAttackMs + settings.noiseHoldMs + settings.noiseDecayMs;
-    return juce::jmax(100, 50 * static_cast<int>(std::ceil(std::max(noiseEndMs, 2.5f * settings.toneDecayMs) / 50.0f)));
+    const float preShift = std::clamp(settings.preShiftMs, 0.0f, 85.0f);
+    const float noiseEndMs = preShift + settings.noiseAttackMs + settings.noiseHoldMs + settings.noiseDecayMs;
+    const float bodyEndMs = preShift + 2.5f * settings.toneDecayMs;
+    const bool hasExtendedHands = preShift > 0.001f || settings.crowdDensity > 0.001f;
+    const float extendedHandsEndMs = core::crowdSpreadWindowMs(settings) + settings.preClapDecayMs * 2.5f;
+    const float handsEndMs = hasExtendedHands ? extendedHandsEndMs : 0.0f;
+    const float endMs = std::max({ noiseEndMs, bodyEndMs, handsEndMs });
+    return juce::jmax(100, 50 * static_cast<int>(std::ceil(endMs / 50.0f)));
 }
 
 juce::String handsCaption(const core::ClapSynthSettings& settings) {
+    const float clampedShift = std::clamp(settings.preShiftMs, 0.0f, 85.0f);
+    const float preShift = settings.ampEnabled ? 0.0f : clampedShift;
+    const float crowd = std::clamp(settings.crowdDensity, 0.0f, 1.0f);
+    const int hands = core::totalHandCount(settings);
+    if (preShift > 0.001f && crowd > 0.001f) {
+        return juce::String(hands) + " hands, -" + params::formatMilliseconds(preShift);
+    }
+    if (preShift > 0.001f) {
+        const auto count = juce::String(hands) + (hands == 1 ? " burst" : " bursts");
+        return count + ", -" + params::formatMilliseconds(preShift);
+    }
+    if (crowd > 0.001f) {
+        return juce::String(hands) + " hands, " + params::formatMilliseconds(core::crowdSpreadWindowMs(settings)) + " crowd";
+    }
     const int bursts = settings.preClapCount;
     const auto count = juce::String(bursts) + (bursts == 1 ? " burst" : " bursts");
     if (bursts < 2) return count;
@@ -425,22 +452,29 @@ void Waveform::refresh() {
     const auto settings = params::readSettings(processor_.parameters, &processor_.midiCc).synth;
     if (previous_ && *previous_ == settings) return;
     previous_ = settings;
-    durationMs_ = waveformDurationMs(settings);
+    const float clampedShift = std::clamp(settings.preShiftMs, 0.0f, 85.0f);
+    const float preShift = settings.ampEnabled ? 0.0f : clampedShift;
+    const float crowd = std::clamp(settings.crowdDensity, 0.0f, 1.0f);
+    const float spanMs = core::crowdSpreadWindowMs(settings) + std::clamp(settings.preClapDecayMs, 2.0f, 35.0f) * 0.4f + 4.0f;
+    const int expandedHandsMs = std::max(kHandsMs, 2 * static_cast<int>(std::ceil(spanMs * 0.5f)));
+    handsMs_ = (preShift <= 0.001f && crowd <= 0.001f) ? kHandsMs : expandedHandsMs;
+    durationMs_ = std::max(waveformDurationMs(settings), handsMs_);
     handsCaption_ = handsCaption(settings);
 
     core::ClapSynth voice;
     voice.prepare(kSamplesPerMs * 1000);
     voice.trigger(settings, core::kBaseNote, 1.0f);
     std::vector<core::StereoFrame> frames(static_cast<size_t>(durationMs_ * kSamplesPerMs));
-    std::vector<core::StereoFrame> bursts(static_cast<size_t>(kHandsMs * kSamplesPerMs));
+    const size_t burstSampleCount = std::min(frames.size(), static_cast<size_t>(handsMs_ * kSamplesPerMs));
+    std::vector<core::StereoFrame> bursts(std::max<size_t>(1, burstSampleCount));
     std::ranges::for_each(std::views::iota(size_t{ 0 }, frames.size()), [&](size_t i) {
         if (settings.ampEnabled && i == kHeldNoteMs * kSamplesPerMs) voice.noteOff(settings);
         std::array<core::StereoFrame, 4> layers{};
         frames[i] = voice.processSample(settings, nullptr, &layers);
-        if (i < bursts.size()) bursts[i] = layers[kPreClap];
+        if (i < burstSampleCount) bursts[i] = layers[kPreClap];
     });
     binFrames(frames, upper_, lower_);
-    binFrames(std::span(frames).first(bursts.size()), handsUpper_, handsLower_);
+    binFrames(std::span(frames).first(burstSampleCount), handsUpper_, handsLower_);
     binFrames(bursts, burstsUpper_, burstsLower_);
     repaint();
 }
@@ -488,7 +522,7 @@ void Waveform::paint(juce::Graphics& g) {
     g.drawText("Hands", handsTitle, juce::Justification::centredLeft);
     g.setColour(theme::apricot);
     g.setFont(juce::FontOptions(13.0f, juce::Font::bold));
-    g.drawText(handsCaption_, handsTitle, juce::Justification::centredRight);
+    g.drawText(handsCaption_, handsTitle.withTrimmedLeft(56), juce::Justification::centredRight);
     hands.removeFromTop(4);
     const auto handsRuler = hands.removeFromBottom(19);
     const auto handsPlot = hands.toFloat();
@@ -502,8 +536,8 @@ void Waveform::paint(juce::Graphics& g) {
         g.drawVerticalLine(x, handsPlot.getY(), handsPlot.getBottom());
         g.setColour(theme::lilac);
         g.setFont(juce::FontOptions(12.0f));
-        g.drawText(juce::String(i * kHandsMs / 2) + " ms", juce::jlimit(handsRuler.getX(), handsRuler.getRight() - 40, x - 20),
-                   handsRuler.getY(), 40, 19, rulerJustification[static_cast<size_t>(i)]);
+        g.drawText(juce::String(i * handsMs_ / 2) + " ms", juce::jlimit(handsRuler.getX(), handsRuler.getRight() - 48, x - 24),
+                   handsRuler.getY(), 48, 19, rulerJustification[static_cast<size_t>(i)]);
     });
     const float handsPeak = std::max(kMinPlotPeak, std::max(*std::ranges::max_element(handsUpper_),
                                                             -*std::ranges::min_element(handsLower_)));
@@ -513,10 +547,22 @@ void Waveform::paint(juce::Graphics& g) {
     drawBars(g, handsPlot, handsUpper_, handsLower_, handsPlot.getHeight() * 0.45f / handsPeak);
     g.setColour(theme::apricot);
     drawBars(g, handsPlot, burstsUpper_, burstsLower_, handsPlot.getHeight() * 0.45f / burstsPeak);
-    if (previous_->preClapCount > 1) {
-        const float spacing = core::flamSpacingMs(previous_->preClapCount, previous_->preClapSpreadMs);
-        std::ranges::for_each(std::views::iota(0, previous_->preClapCount), [&](int i) {
-            const float x = handsPlot.getX() + static_cast<float>(i) * spacing / kHandsMs * handsPlot.getWidth();
+    const int handCount = core::totalHandCount(*previous_);
+    if (handCount > 1) {
+        const float clampedShift = std::clamp(previous_->preShiftMs, 0.0f, 85.0f);
+        const float preShift = previous_->ampEnabled ? 0.0f : clampedShift;
+        const float crowd = std::clamp(previous_->crowdDensity, 0.0f, 1.0f);
+        const bool legacy = preShift <= 0.001f && crowd <= 0.001f;
+        const float legacySpan = core::flamSpacingMs(previous_->preClapCount, previous_->preClapSpreadMs)
+            * static_cast<float>(std::max(1, previous_->preClapCount - 1));
+        const float dynamicSpan = core::crowdSpreadWindowMs(*previous_);
+        const float spanMs = legacy ? legacySpan : dynamicSpan;
+        const float extendedExp = preShift > 0.001f ? 0.85f : 1.28f;
+        const float shapeExp = legacy ? 1.0f : extendedExp;
+        std::ranges::for_each(std::views::iota(0, handCount), [&](int i) {
+            const float frac = static_cast<float>(i) / static_cast<float>(handCount - 1);
+            const float posMs = std::pow(frac, shapeExp) * spanMs;
+            const float x = handsPlot.getX() + posMs / static_cast<float>(std::max(1, handsMs_)) * handsPlot.getWidth();
             const float clampedX = std::clamp(x - 1.0f, handsPlot.getX(), handsPlot.getRight() - 2.0f);
             g.fillRect(clampedX, handsPlot.getY(), 2.0f, 8.0f);
         });

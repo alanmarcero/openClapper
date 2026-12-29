@@ -8,6 +8,7 @@
 #include "../suite/StandaloneAudioBridge.h"
 
 #include "ClapEngine.h"
+#include "Parameters.h"
 #include "suite/AbSlots.h"
 #include "suite/ParameterUndo.h"
 #include "suite/UserPresets.h"
@@ -112,6 +113,7 @@ public:
 
     juce::AudioProcessorValueTreeState parameters;
     MidiCcMapping midiCc{parameters};
+    openclapper::params::ParamRefs paramRefs_{parameters};
 
     // The editor reads these two with exchange(). Each keeps its extreme since the last read.
     std::atomic<float> displayPeak{ 0.0f };
