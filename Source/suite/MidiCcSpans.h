@@ -11,7 +11,10 @@ void renderMidiCcSpans(const juce::MidiBuffer& midi, int numSamples,
     for (const auto event : midi) {
         if (event.samplePosition >= numSamples && numSamples > 0)
             break;
-        if (event.numBytes != 3 || (event.data[0] & 0xf0) != 0xb0 || !mapping.hasMapping(event.data[1]))
+        if (event.numBytes != 3 || (event.data[0] & 0xf0) != 0xb0)
+            continue;
+        const int cc = event.data[1];
+        if (!mapping.hasMapping(cc) && !(cc < 120 && mapping.isLearning()))
             continue;
 
         const int position = juce::jlimit(0, numSamples, event.samplePosition);

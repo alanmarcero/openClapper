@@ -655,6 +655,29 @@ TEST_CASE("CC 121 clears MIDI CC overrides, CC 120 silences audio, and Program C
     REQUIRE(processor.getSelectedPresetIndex() == 7);
 }
 
+TEST_CASE("MIDI Learn binds any clapper parameter to incoming CC 0-119 and ignores channel mode CCs", "[plugin][suite][midi-learn]") {
+    OpenClapperProcessor processor;
+    processor.prepareToPlay(48000.0, 256);
+    juce::AudioBuffer<float> audio(2, 256);
+
+    processor.midiCc.startLearn(openclapper::params::kOutputGain);
+    REQUIRE(processor.midiCc.isLearning(openclapper::params::kOutputGain));
+
+    // CC 123 (All Notes Off) must not hijack armed MIDI Learn.
+    juce::MidiBuffer stopMidi;
+    stopMidi.addEvent(juce::MidiMessage::controllerEvent(1, 123, 0), 0);
+    processor.processBlock(audio, stopMidi);
+    REQUIRE(processor.midiCc.isLearning(openclapper::params::kOutputGain));
+
+    // CC 0 (Bank Select MSB) is captured cleanly while learning.
+    juce::MidiBuffer learnMidi;
+    learnMidi.addEvent(juce::MidiMessage::controllerEvent(1, 0, 127), 0);
+    processor.processBlock(audio, learnMidi);
+    REQUIRE_FALSE(processor.midiCc.isLearning());
+    REQUIRE(processor.midiCc.assignment(openclapper::params::kOutputGain) == 0);
+    REQUIRE(processor.midiCc.flushHostNotification());
+}
+
 TEST_CASE("Favorites-only filter in PresetBrowser and PatchBankManager CRUD work cleanly", "[plugin][suite][browser]") {
     const auto directory = tempDirectory("favs-filter");
     OpenClapperProcessor processor;

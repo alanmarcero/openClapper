@@ -393,9 +393,15 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
         auto& processor = static_cast<OpenClapperProcessor&>(state_.processor);
         auto& mapping = processor.midiCc;
         const bool locked = processor.isParamLocked(freqId_);
+        const bool learning = mapping.isLearning(freqId_);
+        const int assigned = mapping.assignment(freqId_);
         menu.addSeparator();
         constexpr int lockItemId = 100000;
+        constexpr int learnItemId = 100005;
+        constexpr int unlearnItemId = 100006;
         menu.addItem(lockItemId, "Lock Param", true, locked);
+        menu.addItem(learnItemId, learning ? "Cancel MIDI Learn" : "MIDI Learn", true, learning);
+        if (assigned >= 0) menu.addItem(unlearnItemId, "MIDI Unlearn (CC " + juce::String(assigned) + ")");
         juce::PopupMenu midiCc;
         mapping.addMenuItems(midiCc, freqId_);
         menu.addSubMenu("MIDI CC", midiCc);
@@ -422,6 +428,18 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
                     return;
                 }
                 auto& midiMapping = owner.midiCc;
+                if (itemId == learnItemId) {
+                    if (midiMapping.isLearning(safe->freqId_)) { midiMapping.cancelLearn(); return; }
+                    midiMapping.startLearn(safe->freqId_, safe.getComponent());
+                    return;
+                }
+                if (itemId == unlearnItemId) {
+                    if (midiMapping.assignment(safe->freqId_) != -1) {
+                        midiMapping.assignCc(safe->freqId_, -1);
+                        owner.updateHostDisplay(juce::AudioProcessor::ChangeDetails{}.withNonParameterStateChanged(true));
+                    }
+                    return;
+                }
                 if (itemId == kEqResetId) {
                     midiMapping.resetParamToDefault(safe->freqId_);
                     safe->freqHz_ = midiMapping.valueFor(safe->freqId_);
@@ -438,7 +456,7 @@ void DualEqKnob::mouseDown(const juce::MouseEvent& event) {
                     safe->repaint();
                     return;
                 }
-                if (midiMapping.applyMenuItem(safe->freqId_, itemId)
+                if (midiMapping.applyMenuItem(safe->freqId_, itemId, 10000, safe.getComponent())
                     || midiMapping.applyValueMenuItem(safe->freqId_, itemId, values))
                     return;
                 const auto midi = suite::eq::midiFromNoteItem(itemId, 1, minMidi, maxMidi);

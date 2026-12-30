@@ -288,6 +288,11 @@ void OpenClapperEditor::filesDropped(const juce::StringArray& files, int, int) {
 
 void OpenClapperEditor::updateHoverInfo() {
     if (!hoverInfoBar_.isVisible()) return;
+    if (processor_.midiCc.isLearning()) {
+        hoverInfoBar_.setInfo(processor_.midiCc.learningDisplayName(), {}, -1, false, true,
+                              "Listening for incoming MIDI CC (Esc or click banner to cancel)");
+        return;
+    }
     auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
     if (under == nullptr || !isParentOf(under)) {
         hoverInfoBar_.clearInfo();
@@ -300,9 +305,10 @@ void OpenClapperEditor::updateHoverInfo() {
             const auto formatted = param->getText(param->convertTo0to1(val), 48);
             const int cc = processor_.midiCc.assignment(id);
             const bool locked = processor_.isParamLocked(id);
+            const bool learning = processor_.midiCc.isLearning(id);
             juce::String tip;
             if (auto* tc = dynamic_cast<juce::SettableTooltipClient*>(c)) tip = tc->getTooltip();
-            hoverInfoBar_.setInfo(param->getName(64), formatted, cc, locked, false, tip);
+            hoverInfoBar_.setInfo(param->getName(64), formatted, cc, locked, learning, tip);
             return;
         }
         if (auto* tc = dynamic_cast<juce::SettableTooltipClient*>(c); tc != nullptr && tc->getTooltip().isNotEmpty()) {
